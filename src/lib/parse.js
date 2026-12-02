@@ -7,7 +7,7 @@ import DOMPurify from 'dompurify';
 import { decodeText } from './encoding.js';
 
 export const SUPPORTED_EXTENSIONS = [
-  '.txt', '.md', '.markdown', '.mdown', '.pdf', '.html', '.htm', '.docx', '.json', '.csv', '.tsv', '.log', '.text',
+  '.txt', '.md', '.markdown', '.mdown', '.pdf', '.html', '.htm', '.docx', '.json', '.csv', '.tsv', '.log', '.text', '.epub', '.xlsx', '.pptx', '.rtf',
 ];
 
 const formatAliases = { markdown: 'md', mdown: 'md', htm: 'html', text: 'txt' };
@@ -183,8 +183,16 @@ export async function parseDocument({ name, blob, encoding = 'auto', assets = []
   let text;
   let html;
   let resolvedEncoding;
+  let richUrls = [];
 
-  if (format === 'docx') {
+  if (['epub', 'xlsx', 'pptx', 'rtf'].includes(format)) {
+    const { readRichDocument } = await import('./richFormats.js');
+    const result = await readRichDocument({ blob, format });
+    html = result.html;
+    title = result.title || title;
+    richUrls = result.objectUrls;
+    resolvedEncoding = 'binary';
+  } else if (format === 'docx') {
     const { default: mammoth } = await import('mammoth/mammoth.browser.js');
     const result = await mammoth.convertToHtml({ arrayBuffer: await blob.arrayBuffer() });
     html = result.value;
@@ -208,14 +216,16 @@ export async function parseDocument({ name, blob, encoding = 'auto', assets = []
   const { body } = parsed;
   const headingData = addHeadings(body, title);
   addReadingControls(body);
-  const objectUrls = resolveImages(body, name, assets);
+  const objectUrls = [...richUrls, ...resolveImages(body, name, assets)];
   const clean = DOMPurify.sanitize(body.innerHTML, {
     ADD_ATTR: ['target'],
     FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form'],
     ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|blob):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
   });
   const plain = new DOMParser().parseFromString(clean, 'text/html');
-  const stats = readingStats(`${headingData.title}\n${readableText(plain.body)}`);
+  const plainText = readableText(plain.body);
+  if (text === undefined) text = plainText.trim();
+  const stats = readingStats(`${headingData.title}\n${plainText}`);
 
   return {
     ...headingData,

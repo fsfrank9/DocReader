@@ -68,6 +68,7 @@ export function App() {
   const editor = useDocumentEditor({ onSaved: refreshLibrary });
   const editing = Boolean(editor.draft);
   const isPdf = record?.id === activeId && /\.pdf$/i.test(record?.name || '');
+  const copyOnly = /\.(docx|epub|xlsx|pptx|rtf)$/i.test(record?.name || '');
 
   useEffect(() => {
     localStorage.setItem('leaf.sidebar-collapsed', String(sidebarCollapsed));
@@ -217,7 +218,7 @@ export function App() {
     if (!files.length) return;
     const images = files.filter((file) => file.type.startsWith('image/')).map((file) => ({ name: file.webkitRelativePath || file.name, blob: file }));
     const readable = files.filter((file) => SUPPORTED_EXTENSIONS.includes(`.${file.name.split('.').pop().toLowerCase()}`));
-    if (!readable.length) { setToast('请选择 TXT、Markdown、PDF、DOCX、HTML、JSON 或 CSV 文档。'); return; }
+    if (!readable.length) { setToast('请选择支持的文档：TXT、Markdown、PDF、DOCX、EPUB、XLSX、PPTX、RTF、HTML、JSON、CSV 或 TSV。'); return; }
     try {
       await editor.flush();
       editor.end();
@@ -317,10 +318,10 @@ export function App() {
   }
 
   async function beginEditing() {
-    if (isPdf) return;
+    if (isPdf || (copyOnly && !parsed)) return;
     setPanel(null); setSearchOpen(false); setSource(false); setDrawer(null);
     try {
-      if (parsed?.format === 'docx') {
+      if (copyOnly && parsed) {
         await createDocument({ name: `${withoutExtension(record.name)}.txt`, format: 'txt', content: parsed.text });
         setToast('已创建可编辑的 TXT 副本');
       } else {
@@ -425,7 +426,7 @@ export function App() {
         {focus && <IconButton label="打开文档" onClick={openPicker}><Plus size={22} weight="light" /></IconButton>}
         <div className="document-caption">{isPdf ? <FilePdf size={21} weight="light" /> : <FileText size={21} weight="light" />}<span>{editor.draft?.name || record?.name || '纸间 · Leaf'}</span></div>
         <div className="toolbar-actions">
-          {!isPdf && <button className={`toolbar-action edit-button ${editing ? 'is-active' : ''}`} aria-label={editing ? '返回阅读' : parsed?.format === 'docx' ? '创建可编辑副本' : '编辑文档'} title={editing ? '保存并返回阅读' : parsed?.format === 'docx' ? '创建可编辑的 TXT 副本' : '编辑文档'} disabled={!record || loading || record.id !== activeId} onClick={editing ? finishEditing : beginEditing}>{editing ? <BookOpen size={21} weight="light" /> : <PencilSimple size={21} weight="light" />}<span>{editing ? '阅读' : '编辑'}</span></button>}
+          {!isPdf && <button className={`toolbar-action edit-button ${editing ? 'is-active' : ''}`} aria-label={editing ? '返回阅读' : copyOnly ? '创建可编辑副本' : '编辑文档'} title={editing ? '保存并返回阅读' : copyOnly ? '创建可编辑的 TXT 副本' : '编辑文档'} disabled={!record || loading || record.id !== activeId || (copyOnly && !parsed)} onClick={editing ? finishEditing : beginEditing}>{editing ? <BookOpen size={21} weight="light" /> : <PencilSimple size={21} weight="light" />}<span>{editing ? '阅读' : '编辑'}</span></button>}
           {!editing && <>
           {!isPdf && <>
           <button className={`toolbar-action ${searchOpen ? 'is-active' : ''}`} title="查找文档内容 · Ctrl / ⌘ F" aria-label="查找文档内容" disabled={!parsed} onClick={() => { setSearchOpen((v) => !v); setPanel(null); }}><MagnifyingGlass size={21} weight="light" /><span>搜索</span></button>
@@ -456,10 +457,10 @@ export function App() {
       {panel === 'more' && <section className="popover more-panel" role="menu" aria-label="文档选项">
         <button role="menuitem" onClick={openNewDocument}><FilePlus size={19} />新建文档</button>
         {record && <>
-          {!editing && !isPdf && <button role="menuitem" onClick={() => { setSource((value) => !value); setPanel(null); }}><Code size={19} />{source ? '阅读视图' : '查看原文'}</button>}
+          {!editing && !isPdf && <button role="menuitem" onClick={() => { setSource((value) => !value); setPanel(null); }}><Code size={19} />{source ? '阅读视图' : copyOnly ? '查看提取的文本' : '查看原文'}</button>}
           <button role="menuitem" onClick={downloadDocument}><DownloadSimple size={19} />下载文档</button>
           <div className="menu-divider" />
-          {!editing && !isPdf && parsed?.format !== 'docx' && <label className="encoding-control">文本编码<select value={record.encoding || 'auto'} onChange={(event) => changeEncoding(event.target.value)}>{encodings.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+          {!editing && !isPdf && !copyOnly && <label className="encoding-control">文本编码<select value={record.encoding || 'auto'} onChange={(event) => changeEncoding(event.target.value)}>{encodings.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
           <div className="document-details"><span>{format} · {fileSize(record.size || record.blob.size)}</span><span>{isPdf ? '' : editing ? 'UTF-8' : parsed?.encoding && parsed.encoding !== 'binary' ? parsed.encoding.toUpperCase() : ''}</span></div>
           <div className="menu-divider" />
         </>}
@@ -472,7 +473,7 @@ export function App() {
       {editing ? <DocumentEditor key={editor.draft.id} draft={editor.draft} status={editor.status} error={editor.error} onChange={editor.change} onSave={() => editor.flush().catch(() => {})} onDone={finishEditing} /> : isPdf ? <Suspense fallback={<div className="loading-state" role="status"><BookOpen size={30} weight="light" /><span>正在打开 PDF…</span></div>}><PdfReader key={record.id} record={record} onToast={setToast} /></Suspense> : <>
       <div className={`reading-layout ${source ? 'source-layout' : ''}`}>
         <div ref={scrollArea} className="document-scroll" onScroll={updateScroll}>
-          {!activeId && ready ? <div className="empty-state"><img src="/icons/icon-192.png" alt="" /><span className="eyebrow">纸间 LEAF</span><h1>留一点时间，<br />给文字。</h1><p>打开一份文档，或写下新的一页。</p><div className="empty-actions"><button className="open-document" onClick={openPicker}><Plus size={21} />打开文档</button><button className="new-document" onClick={openNewDocument}><FilePlus size={21} />新建文档</button></div><span className="supported-formats">TXT · Markdown · PDF · DOCX · HTML · JSON · CSV</span><span className="drop-hint">也可以将文件拖到这里</span></div> : error ? <div className="error-state"><FileText size={35} weight="light" /><h2>文档没有打开</h2><p>{error}</p><button className="open-document" onClick={openPicker}>打开其他文档</button></div> : loading || !parsed ? <div className="loading-state" role="status"><BookOpen size={30} weight="light" /><span>正在翻开这一页…</span></div> : <div className={`reading-page font-${prefs.font} ${source ? 'showing-source' : ''}`}>
+          {!activeId && ready ? <div className="empty-state"><img src="/icons/icon-192.png" alt="" /><span className="eyebrow">纸间 LEAF</span><h1>留一点时间，<br />给文字。</h1><p>打开一份文档，或写下新的一页。</p><div className="empty-actions"><button className="open-document" onClick={openPicker}><Plus size={21} />打开文档</button><button className="new-document" onClick={openNewDocument}><FilePlus size={21} />新建文档</button></div><span className="supported-formats">TXT · Markdown · PDF · DOCX · EPUB · XLSX · PPTX · RTF · HTML · JSON · CSV</span><span className="drop-hint">也可以将文件拖到这里</span></div> : error ? <div className="error-state"><FileText size={35} weight="light" /><h2>文档没有打开</h2><p>{error}</p><button className="open-document" onClick={openPicker}>打开其他文档</button></div> : loading || !parsed ? <div className="loading-state" role="status"><BookOpen size={30} weight="light" /><span>正在翻开这一页…</span></div> : <div className={`reading-page font-${prefs.font} ${source ? 'showing-source' : ''}`}>
             <header className="article-header"><h1>{parsed.title}</h1><div className="article-meta"><span className="format-badge">{source ? '原文' : format}</span><span className="meta-dot">·</span><span>{parsed.minutes} 分钟阅读</span>{record?.isSample && <span className="sample-label">示例文档</span>}</div></header>
             <article ref={article} className={`article-content ${source ? 'source-content' : ''} format-${parsed.format}`} onClick={articleClick}>{source ? <pre className="source-text"><code>{parsed.text}</code></pre> : <div dangerouslySetInnerHTML={documentMarkup} />}</article>
             <div className="article-end"><span /><BookOpen size={20} weight="light" /><span /><p>读到这里，刚刚好。</p></div>

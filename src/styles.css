@@ -336,3 +336,26 @@ input[type='search']::-webkit-search-cancel-button { display: none; }
   .article-content { font-size: 12pt; }
   .article-header h1 { font-size: 24pt; }
 }
+
+
+/* Additional local document formats */
+.epub-chapter + .epub-chapter { margin-top: 3em; }
+.epub-chapter img { object-fit: contain; max-height: 85vh; }
+.rich-caption { font: 12px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:var(--secondary); }
+.xlsx-sheet + .xlsx-sheet, .pptx-slide + .pptx-slide { margin-top: 2.4em; }
+.article-content .xlsx-grid { width:max-content; min-width:100%; font: 13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; letter-spacing:0; }
+.article-content .xlsx-grid td,.article-content .xlsx-grid th { padding: 7px 11px; min-width: 64px; white-space: pre; vertical-align:top; }
+.article-content .xlsx-grid thead th,.article-content .xlsx-grid .sheet-index { color:var(--secondary); text-align:center; font-weight:500; background:var(--subtle); }
+.article-content .xlsx-grid .sheet-index { min-width:36px; position:sticky; left:0; z-index:1; }
+.article-content .xlsx-grid .sheet-number { text-align:right; font-variant-numeric:tabular-nums; }
+.article-content .xlsx-grid td[title] { text-decoration:underline dotted; text-underline-offset:3px; }
+.pptx-canvas { width:100%; container-type:inline-size; position:relative; overflow:hidden; isolation:isolate; border:1px solid var(--line); border-radius:3px; box-sizing:content-box; font-family:Arial,"Noto Sans",sans-serif; letter-spacing:0; line-height:1.15; }
+.pptx-shape { position:absolute; display:flex; flex-direction:column; box-sizing:border-box; overflow:hidden; min-width:0; font-size:2.2cqw; }
+.article-content .pptx-shape p { margin:0 0 .2em; line-height:1.15; white-space:pre-wrap; overflow-wrap:break-word; }
+.article-content .pptx-shape img { display:block; width:100%; height:100%; max-width:none; object-fit:fill; margin:0; border-radius:0; }
+.article-content .pptx-shape .table-scroll { margin:0; overflow:visible; width:100%; height:100%; }
+.article-content .pptx-table { width:100%; min-width:0; border-collapse:collapse; font-size:inherit; }
+.article-content .pptx-table td { padding:.25em; min-width:0; border:1px solid #b7b7b7; vertical-align:middle; }
+.pptx-unavailable { margin:auto; color:#777; font-size:1.8cqw; }
+.pptx-chart-text { padding:.4em; }
+.format-rtf p { white-space:pre-wrap; tab-size:4; }
