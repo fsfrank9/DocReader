@@ -29,10 +29,18 @@ const markdown = new MarkdownIt({ html: true, linkify: true, breaks: false, typo
 const slugify = (text) => text.normalize('NFKC').toLowerCase().trim()
   .replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '').replace(/-+/g, '-') || 'section';
 
+function headingText(heading) {
+  if (!heading.querySelector('.katex-mathml')) return heading.textContent.trim();
+  const clone = heading.cloneNode(true);
+  clone.querySelectorAll('.katex-mathml').forEach((node) => node.remove());
+  return clone.textContent.trim();
+}
+
 function addHeadings(body, title) {
   const headings = [];
   const used = new Set();
   const anchors = new Map();
+  let removedTitle = false;
   const firstNode = (element) => [...element.childNodes].find((node) => (
     node.nodeType === 1 ? !['STYLE', 'SCRIPT'].includes(node.tagName) : node.nodeType === 3 && node.textContent.trim()
   ));
@@ -42,7 +50,7 @@ function addHeadings(body, title) {
   }
 
   body.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach((heading) => {
-    const text = heading.textContent.trim();
+    const text = headingText(heading);
     const slug = slugify(text);
     let originalSlug = slug;
     let suffix = 1;
@@ -55,6 +63,7 @@ function addHeadings(body, title) {
 
     if (heading === firstContent && heading.tagName === 'H1') {
       title = text || title;
+      removedTitle = Boolean(text);
       const anchor = document.createElement('span');
       anchor.id = id;
       anchor.className = 'document-title-anchor';
@@ -66,9 +75,10 @@ function addHeadings(body, title) {
 
   body.querySelectorAll('a[href^="#"]').forEach((link) => {
     const target = decodePath(link.getAttribute('href').slice(1));
-    if (anchors.has(target)) link.setAttribute('href', `#${anchors.get(target)}`);
+    const mapped = anchors.get(target) || (!body.querySelector(`[id="${CSS.escape(target)}"]`) && anchors.get(slugify(target)));
+    if (mapped) link.setAttribute('href', `#${mapped}`);
   });
-  return { title, headings };
+  return { title, headings, removedTitle };
 }
 
 function addReadingControls(body) {
@@ -141,7 +151,8 @@ function resolveImages(body, name, assets) {
     image.loading = 'lazy';
     image.decoding = 'async';
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(source)) return;
-    const path = decodePath(new URL(source, base).pathname.slice(1));
+    let path;
+    try { path = decodePath(new URL(source, base).pathname.slice(1)); } catch { return; }
     const asset = files.get(path) || basenames.get(path.split('/').pop());
     if (!asset) return;
     if (!urls.has(asset)) urls.set(asset, URL.createObjectURL(asset.blob));
@@ -214,7 +225,7 @@ export async function parseDocument({ name, blob, encoding = 'auto', assets = []
 
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   const { body } = parsed;
-  const headingData = addHeadings(body, title);
+  const { title: finalTitle, headings, removedTitle } = addHeadings(body, title);
   addReadingControls(body);
   const objectUrls = [...richUrls, ...resolveImages(body, name, assets)];
   const clean = DOMPurify.sanitize(body.innerHTML, {
@@ -224,11 +235,17 @@ export async function parseDocument({ name, blob, encoding = 'auto', assets = []
   });
   const plain = new DOMParser().parseFromString(clean, 'text/html');
   const plainText = readableText(plain.body);
-  if (text === undefined) text = plainText.trim();
-  const stats = readingStats(`${headingData.title}\n${plainText}`);
+  if (text === undefined) {
+    const cleanText = plainText.trim();
+    text = removedTitle && finalTitle
+      ? (cleanText ? `${finalTitle}\n\n${cleanText}` : finalTitle)
+      : cleanText;
+  }
+  const stats = readingStats(`${finalTitle}\n${plainText}`);
 
   return {
-    ...headingData,
+    title: finalTitle,
+    headings,
     html: clean,
     text,
     format,

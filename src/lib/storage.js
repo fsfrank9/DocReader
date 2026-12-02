@@ -87,14 +87,20 @@ export function createTextDocument({ name = '未命名文档', format = 'md', co
   });
 }
 
+export function inferTextFormat(name, fallback = 'txt') {
+  const extension = name?.trim().match(/\.([^.]+)$/)?.[1].toLowerCase();
+  const mapped = formatAliases[extension] || extension;
+  return textTypes[mapped] ? mapped : (formatAliases[fallback] || fallback);
+}
+
 export function updateDocumentContent(id, { name, text, format }) {
   return changeDocument(id, current => {
     if (!current) return;
-    const extension = name?.match(/\.([^.]+)$/)?.[1].toLowerCase();
-    const nameFormat = formatAliases[extension] || extension;
+    const nextName = name ?? current.name;
+    const resolvedFormat = format || inferTextFormat(nextName, current.format);
     return {
       ...current,
-      ...textContent(name ?? current.name, text, format || (textTypes[nameFormat] ? nameFormat : current.format)),
+      ...textContent(nextName, text, resolvedFormat),
       updatedAt: Date.now(),
       isSample: false,
     };
@@ -104,7 +110,7 @@ export function updateDocumentContent(id, { name, text, format }) {
 let seeding;
 
 export function ensureSamples() {
-  seeding ??= seedSamples();
+  seeding ??= seedSamples().catch((error) => { seeding = undefined; throw error; });
   return seeding;
 }
 

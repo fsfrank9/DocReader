@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { updateDocumentContent } from './storage.js';
+import { inferTextFormat, updateDocumentContent } from './storage.js';
 
 const sameDraft = (a, b) => a === b || Boolean(a && b && a.id === b.id && a.name === b.name && a.text === b.text && a.format === b.format);
 
@@ -57,7 +57,7 @@ export function useDocumentEditor({ onSaved } = {}) {
   const begin = useCallback((record, text, format) => {
     clearTimeout(timer.current);
     session.current += 1;
-    const initial = { id: record.id, name: record.name, text, format: format || record.format };
+    const initial = { id: record.id, name: record.name, text, format: inferTextFormat(record.name, format || record.format) };
     current.current = initial;
     persisted.current = initial;
     savedRecord.current = record;
@@ -69,6 +69,9 @@ export function useDocumentEditor({ onSaved } = {}) {
   const change = useCallback((patch) => {
     if (!current.current) return;
     const next = { ...current.current, ...patch };
+    if ('name' in patch && !('format' in patch)) {
+      next.format = inferTextFormat(next.name, current.current.format);
+    }
     if (sameDraft(next, current.current)) return;
     current.current = next;
     setDraft(next);

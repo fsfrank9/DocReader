@@ -7,7 +7,7 @@ import {
 import { parseDocument, SUPPORTED_EXTENSIONS } from './lib/parse.js';
 import { ensureSamples, listDocuments, getDocument, saveDocument, removeDocument, updateDocumentMetadata, createTextDocument } from './lib/storage.js';
 import { applySearch } from './lib/search.js';
-import { decodeText } from './lib/encoding.js';
+import { decodeText, ENCODING_OPTIONS } from './lib/encoding.js';
 import { useDocumentEditor } from './lib/useDocumentEditor.js';
 import { LibrarySidebar } from './components/LibrarySidebar.jsx';
 import { DocumentEditor, NewDocumentDialog } from './components/DocumentEditor.jsx';
@@ -15,11 +15,26 @@ import { version } from '../package.json';
 
 const PdfReader = lazy(() => import('./components/PdfReader.jsx').then((module) => ({ default: module.PdfReader })));
 const defaults = { theme: 'paper', fontSize: 19, lineHeight: 1.9, font: 'serif', width: 'comfortable' };
-const encodings = [['auto', '自动识别'], ['utf-8', 'UTF-8'], ['gb18030', 'GB18030 / GBK'], ['big5', 'Big5 繁体'], ['utf-16le', 'UTF-16 LE'], ['utf-16be', 'UTF-16 BE'], ['windows-1252', 'Windows-1252']];
 const formatName = (format) => ({ markdown: 'MD', md: 'MD', txt: 'TXT', log: 'LOG', html: 'HTML', htm: 'HTML', docx: 'DOCX', pdf: 'PDF', json: 'JSON', csv: 'CSV', tsv: 'TSV' }[format] || format?.toUpperCase() || 'TXT');
 const withoutExtension = (name) => name.replace(/\.[^.]+$/, '');
 const fileSize = (bytes) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-const readProgress = (id) => Number(localStorage.getItem(`leaf.progress.${id}`) || 0);
+const readStorage = (key, fallback = null) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
+const writeStorage = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
+const removeStorage = (key) => { try { localStorage.removeItem(key); } catch {} };
+const readJson = (key, fallback) => {
+  try {
+    const raw = localStorage.getItem(key);
+    const value = raw ? JSON.parse(raw) : null;
+    return value && typeof value === 'object' ? value : fallback;
+  } catch { return fallback; }
+};
+const clampProgress = (value) => Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+const readProgress = (id) => clampProgress(Number(readStorage(`leaf.progress.${id}`, '0')));
+const scrollRatio = (el) => {
+  const range = el.scrollHeight - el.clientHeight;
+  return range > 0 ? clampProgress(el.scrollTop / range) : 0;
+};
+const safeDecode = (value) => { try { return decodeURIComponent(value); } catch { return value; } };
 
 function IconButton({ label, children, active, className = '', ...props }) {
   return <button type="button" className={`icon-button ${active ? 'is-active' : ''} ${className}`} title={label} aria-label={label} {...props}>{children}</button>;
@@ -33,7 +48,7 @@ export function App() {
   const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [prefs, setPrefs] = useState(() => ({ ...defaults, ...JSON.parse(localStorage.getItem('leaf.preferences') || '{}') }));
+  const [prefs, setPrefs] = useState(() => ({ ...defaults, ...readJson('leaf.preferences', {}) }));
   const [libraryQuery, setLibraryQuery] = useState('');
   const [drawer, setDrawer] = useState(null);
   const [panel, setPanel] = useState(null);
@@ -50,7 +65,7 @@ export function App() {
   const [lastRemoved, setLastRemoved] = useState(null);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [offlineReady, setOfflineReady] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('leaf.sidebar-collapsed') === 'true');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readStorage('leaf.sidebar-collapsed') === 'true');
   const [compact, setCompact] = useState(() => matchMedia('(max-width: 1000px)').matches);
   const [newDocumentOpen, setNewDocumentOpen] = useState(false);
   const picker = useRef(null);
@@ -63,15 +78,16 @@ export function App() {
   const restoreFrame = useRef(0);
   const restoring = useRef(false);
   const pendingAnchor = useRef(null);
+  const removing = useRef(new Set());
   const refreshLibrary = useCallback(async () => setDocuments(await listDocuments()), []);
   const openPicker = useCallback(() => picker.current?.click(), []);
   const editor = useDocumentEditor({ onSaved: refreshLibrary });
   const editing = Boolean(editor.draft);
   const isPdf = record?.id === activeId && /\.pdf$/i.test(record?.name || '');
-  const copyOnly = /\.(docx|epub|xlsx|pptx|rtf)$/i.test(record?.name || '');
+  const copyOnly = record?.id === activeId && /\.(docx|epub|xlsx|pptx|rtf)$/i.test(record?.name || '');
 
   useEffect(() => {
-    localStorage.setItem('leaf.sidebar-collapsed', String(sidebarCollapsed));
+    writeStorage('leaf.sidebar-collapsed', String(sidebarCollapsed));
   }, [sidebarCollapsed]);
 
   useEffect(() => {
@@ -84,7 +100,7 @@ export function App() {
   useEffect(() => {
     ensureSamples().then(listDocuments).then((items) => {
       setDocuments(items);
-      const last = localStorage.getItem('leaf.active');
+      const last = readStorage('leaf.active');
       setActiveId(items.find((item) => item.id === last)?.id || items[0]?.id || null);
       setReady(true);
     }).catch((e) => { setError(e.message); setReady(true); });
@@ -98,7 +114,7 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = prefs.theme;
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', prefs.theme === 'dark' ? '#20211f' : prefs.theme === 'light' ? '#ffffff' : '#faf8f3');
-    localStorage.setItem('leaf.preferences', JSON.stringify(prefs));
+    writeStorage('leaf.preferences', JSON.stringify(prefs));
   }, [prefs]);
 
   useEffect(() => {
@@ -112,7 +128,7 @@ export function App() {
     setSource(false); setError(''); setPanel(null); setQuery(''); setSearchOpen(false); setParsed(null);
     if (!activeId) { setRecord(null); setLoading(false); return; }
     setLoading(true);
-    localStorage.setItem('leaf.active', activeId);
+    writeStorage('leaf.active', activeId);
     getDocument(activeId).then((doc) => { if (current) setRecord(doc); }).catch((e) => { if (current) { setError(e.message); setLoading(false); } });
     return () => { current = false; };
   }, [activeId]);
@@ -123,7 +139,7 @@ export function App() {
       const title = withoutExtension(record.name);
       setParsed(null); setLoading(false); setError('');
       document.title = `${title} · 纸间 Leaf`;
-      updateDocumentMetadata(record.id, { title, format: 'pdf', openedAt: Date.now() }).then(refreshLibrary);
+      updateDocumentMetadata(record.id, { title, format: 'pdf', openedAt: Date.now() }).then(refreshLibrary).catch(() => {});
       return;
     }
     let current = true;
@@ -144,8 +160,7 @@ export function App() {
   const updateScroll = useCallback(() => {
     const el = scrollArea.current;
     if (!el || !activeId || !parsed || loading || record?.id !== activeId || restoring.current) return;
-    const range = el.scrollHeight - el.clientHeight;
-    const ratio = range > 0 ? Math.max(0, Math.min(1, el.scrollTop / range)) : 0;
+    const ratio = scrollRatio(el);
     setProgress(Math.round(ratio * 100));
     let heading = parsed?.headings[0]?.id || '';
     const top = el.getBoundingClientRect().top;
@@ -155,7 +170,7 @@ export function App() {
     }
     setActiveHeading(heading);
     clearTimeout(scrollTimer.current);
-    scrollTimer.current = setTimeout(() => localStorage.setItem(`leaf.progress.${activeId}`, String(ratio)), 250);
+    scrollTimer.current = setTimeout(() => writeStorage(`leaf.progress.${activeId}`, String(ratio)), 250);
   }, [activeId, parsed, loading, record]);
 
   useEffect(() => {
@@ -184,7 +199,7 @@ export function App() {
     const remember = () => {
       const el = scrollArea.current;
       if (el && activeId && parsed && !loading && record?.id === activeId && !restoring.current) {
-        localStorage.setItem(`leaf.progress.${activeId}`, String(el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight)));
+        writeStorage(`leaf.progress.${activeId}`, String(scrollRatio(el)));
       }
     };
     window.addEventListener('pagehide', remember);
@@ -205,13 +220,18 @@ export function App() {
   useEffect(() => {
     const keyboard = (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); openPicker(); }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && activeId && !editing && !isPdf) { event.preventDefault(); setSearchOpen(true); searchInput.current?.focus(); }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && activeId && parsed && !editing && !isPdf) { event.preventDefault(); setSearchOpen(true); searchInput.current?.focus(); }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && editing) { event.preventDefault(); editor.flush().catch(() => {}); }
-      if (event.key === 'Escape') { setPanel(null); setDrawer(null); setSearchOpen(false); setFocus(false); }
+      if (event.key === 'Escape' && !event.defaultPrevented && !newDocumentOpen) {
+        if (panel) setPanel(null);
+        else if (drawer) setDrawer(null);
+        else if (searchOpen) setSearchOpen(false);
+        else if (focus) setFocus(false);
+      }
     };
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
-  }, [openPicker, activeId, editing, isPdf, editor.flush]);
+  }, [openPicker, activeId, parsed, editing, isPdf, editor.flush, newDocumentOpen, panel, drawer, searchOpen, focus]);
 
   async function importFiles(fileList) {
     const files = Array.from(fileList || []);
@@ -240,36 +260,42 @@ export function App() {
     try { await editor.flush(); } catch (e) { setToast(`修改未能保存：${e.message}`); return; }
     editor.end();
     if (activeId && scrollArea.current && !editing) {
-      const el = scrollArea.current;
       clearTimeout(scrollTimer.current);
-      localStorage.setItem(`leaf.progress.${activeId}`, String(el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight)));
+      writeStorage(`leaf.progress.${activeId}`, String(scrollRatio(scrollArea.current)));
     }
     setActiveId(id); setDrawer(null);
   }
 
   async function deleteDocument(id) {
+    if (removing.current.has(id)) return;
+    removing.current.add(id);
     try {
       if (editor.draft?.id === id) {
-        await editor.flush();
+        try { await editor.flush(); } catch {}
         editor.end();
       }
+      if (id === activeId) clearTimeout(scrollTimer.current);
       const removed = await getDocument(id);
-      const previousProgress = localStorage.getItem(`leaf.progress.${id}`);
-      const previousPdfPosition = localStorage.getItem(`leaf.pdf.${id}`);
-      await removeDocument(id); localStorage.removeItem(`leaf.progress.${id}`);
-      localStorage.removeItem(`leaf.pdf.${id}`);
+      if (!removed) return;
+      const previousProgress = readStorage(`leaf.progress.${id}`);
+      const previousPdfPosition = readStorage(`leaf.pdf.${id}`);
+      await removeDocument(id);
+      removeStorage(`leaf.progress.${id}`);
+      removeStorage(`leaf.pdf.${id}`);
       const items = await listDocuments(); setDocuments(items);
       setActiveId((current) => current === id ? items[0]?.id || null : current);
       setLastRemoved({ record: removed, progress: previousProgress, pdfPosition: previousPdfPosition, wasActive: id === activeId });
       setPanel(null); setToast('文档已从书架移除');
     } catch (e) { setToast(`文档未能移除：${e.message}`); }
+    finally { removing.current.delete(id); }
   }
 
   async function undoRemoval() {
+    if (!lastRemoved?.record) return;
     try {
       await saveDocument(lastRemoved.record);
-      if (lastRemoved.progress !== null) localStorage.setItem(`leaf.progress.${lastRemoved.record.id}`, lastRemoved.progress);
-      if (lastRemoved.pdfPosition !== null) localStorage.setItem(`leaf.pdf.${lastRemoved.record.id}`, lastRemoved.pdfPosition);
+      if (lastRemoved.progress !== null) writeStorage(`leaf.progress.${lastRemoved.record.id}`, lastRemoved.progress);
+      if (lastRemoved.pdfPosition !== null) writeStorage(`leaf.pdf.${lastRemoved.record.id}`, lastRemoved.pdfPosition);
       if (lastRemoved.wasActive) await chooseDocument(lastRemoved.record.id);
       await refreshLibrary();
       setLastRemoved(null); setToast('文档已放回书架');
@@ -287,9 +313,12 @@ export function App() {
   }
 
   async function changeEncoding(encoding) {
-    await updateDocumentMetadata(record.id, { encoding });
-    const updated = await getDocument(record.id);
-    setRecord((current) => current?.id === updated?.id ? updated : current);
+    if (!record) return;
+    try {
+      await updateDocumentMetadata(record.id, { encoding });
+      const updated = await getDocument(record.id);
+      setRecord((current) => current?.id === updated?.id ? updated : current);
+    } catch (e) { setToast(`切换编码失败：${e.message}`); }
   }
 
   function showLibrary() {
@@ -361,20 +390,32 @@ export function App() {
     const copy = event.target.closest('[data-copy-code]');
     if (copy) {
       const code = copy.closest('.code-block')?.querySelector('pre code')?.textContent;
-      if (code !== undefined) { await navigator.clipboard.writeText(code); setToast('代码已复制'); }
+      if (code !== undefined) {
+        try { await navigator.clipboard.writeText(code); setToast('代码已复制'); }
+        catch { setToast('无法复制代码，请手动选择复制'); }
+      }
       return;
     }
     const link = event.target.closest('a');
     if (!link) return;
     const href = link.getAttribute('href');
-    if (href?.startsWith('#')) { event.preventDefault(); jumpToHeading(decodeURIComponent(href.slice(1))); }
-    else if (href && !/^(https?:|mailto:|tel:|data:|blob:)/i.test(href)) {
+    if (href?.startsWith('#')) {
+      event.preventDefault();
+      const id = safeDecode(href.slice(1));
+      const anchor = document.getElementById(id) || document.getElementById(`section-${id}`);
+      if (anchor) {
+        anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (/^H[1-6]$/.test(anchor.tagName)) setActiveHeading(anchor.id);
+        setDrawer(null);
+      }
+    } else if (href && !/^[a-z][a-z\d+.-]*:/i.test(href)) {
       event.preventDefault();
       const [path, fragment] = href.split('#');
-      const target = documents.find((item) => item.name === decodeURIComponent(path.split('/').pop()));
+      const targetName = safeDecode(path.split('?')[0].split('/').pop());
+      const target = documents.find((item) => item.name === targetName);
       if (target) {
         if (fragment) {
-          const decoded = decodeURIComponent(fragment);
+          const decoded = safeDecode(fragment);
           if (target.id === activeId) {
             const anchor = document.getElementById(decoded) || document.getElementById(`section-${decoded}`);
             anchor?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -401,14 +442,21 @@ export function App() {
 
   const outline = <>
     <div className="outline-title"><span>目录</span><IconButton label="关闭目录" className="drawer-close" onClick={() => setDrawer(null)}><X size={20} /></IconButton></div>
-    {parsed?.headings.length && !source ? <nav className="outline-links" aria-label="文档目录">{parsed.headings.map((heading) => <button key={heading.id} className={`${heading.id === activeHeading ? 'current' : ''} level-${Math.min(heading.level, 4)}`} onClick={() => jumpToHeading(heading.id)}>{heading.text.replace(/^\d{2}\s+/, '')}</button>)}</nav> : <p className="outline-empty">{source ? '切换到阅读视图查看目录' : '文档中的标题会显示在这里'}</p>}
+    {parsed?.headings.length && !source ? <nav className="outline-links" aria-label="文档目录">{parsed.headings.map((heading) => <button key={heading.id} className={`${heading.id === activeHeading ? 'current' : ''} level-${Math.min(heading.level, 4)}`} onClick={() => jumpToHeading(heading.id)}>{heading.text}</button>)}</nav> : <p className="outline-empty">{source ? '切换到阅读视图查看目录' : '文档中的标题会显示在这里'}</p>}
   </>;
 
   return <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${focus ? 'focus-mode' : ''} ${editing ? 'editing-mode' : ''} ${dragging ? 'is-dragging' : ''}`} style={readerStyle}
     onDragEnter={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); dragDepth.current++; setDragging(true); } }}
     onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
-    onDragLeave={(e) => { if (e.dataTransfer.types.includes('Files')) { dragDepth.current--; if (dragDepth.current <= 0) setDragging(false); } }}
-    onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); dragDepth.current = 0; setDragging(false); importFiles(e.dataTransfer.files); } }}>
+    onDragLeave={(e) => { if (e.dataTransfer.types.includes('Files')) { dragDepth.current = Math.max(0, dragDepth.current - 1); if (dragDepth.current === 0) setDragging(false); } }}
+    onDrop={(e) => {
+      if (dragging || e.dataTransfer.types.includes('Files')) {
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        if (e.dataTransfer.files.length) importFiles(e.dataTransfer.files);
+      }
+    }}>
     <input ref={picker} type="file" className="file-input" aria-label="选择要阅读的文档" accept={`${SUPPORTED_EXTENSIONS.join(',')},image/*`} multiple onChange={(e) => importFiles(e.target.files)} />
     {drawer && <button className="drawer-backdrop" aria-label="关闭侧栏" onClick={() => setDrawer(null)} />}
     <LibrarySidebar
@@ -456,16 +504,16 @@ export function App() {
 
       {panel === 'more' && <section className="popover more-panel" role="menu" aria-label="文档选项">
         <button role="menuitem" onClick={openNewDocument}><FilePlus size={19} />新建文档</button>
-        {record && <>
+        {record && record.id === activeId && <>
           {!editing && !isPdf && <button role="menuitem" onClick={() => { setSource((value) => !value); setPanel(null); }}><Code size={19} />{source ? '阅读视图' : copyOnly ? '查看提取的文本' : '查看原文'}</button>}
           <button role="menuitem" onClick={downloadDocument}><DownloadSimple size={19} />下载文档</button>
           <div className="menu-divider" />
-          {!editing && !isPdf && !copyOnly && <label className="encoding-control">文本编码<select value={record.encoding || 'auto'} onChange={(event) => changeEncoding(event.target.value)}>{encodings.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+          {!editing && !isPdf && !copyOnly && <label className="encoding-control">文本编码<select value={record.encoding || 'auto'} onChange={(event) => changeEncoding(event.target.value)}>{ENCODING_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></label>}
           <div className="document-details"><span>{format} · {fileSize(record.size || record.blob.size)}</span><span>{isPdf ? '' : editing ? 'UTF-8' : parsed?.encoding && parsed.encoding !== 'binary' ? parsed.encoding.toUpperCase() : ''}</span></div>
           <div className="menu-divider" />
         </>}
         <button role="menuitem" onClick={installApp}><DownloadSimple size={19} />安装到设备</button>
-        {record && <button role="menuitem" className="danger" onClick={() => deleteDocument(record.id)}><Trash size={19} />从书架移除</button>}
+        {record && record.id === activeId && <button role="menuitem" className="danger" onClick={() => deleteDocument(record.id)}><Trash size={19} />从书架移除</button>}
       </section>}
 
       {panel === 'install' && <section className="popover install-panel" role="dialog" aria-label="安装纸间"><div className="popover-heading"><span>把纸间放在手边</span><IconButton label="关闭安装说明" onClick={() => setPanel(null)}><X size={18} /></IconButton></div><img src="/icons/icon-192.png" className="install-icon" alt="纸间应用图标" /><h3>像 App 一样打开</h3><p><strong>iPhone / iPad</strong><br />在 Safari 中打开，轻点「分享」，选择「添加到主屏幕」。</p><p><strong>MacBook</strong><br />Safari 菜单「文件」→「添加到程序坞」。</p><p><strong>Windows</strong><br />在 Edge 或 Chrome 地址栏选择「安装应用」。</p><span className="install-note">纸间 {version} · 文档和阅读进度保存在当前设备。</span></section>}

@@ -56,7 +56,8 @@ export function PdfReader({ record, onLoaded, onToast }) {
     let resizeTimer;
     let progress;
     const progressKey = `leaf.pdf.${record.id}`;
-    const saved = JSON.parse(localStorage.getItem(progressKey) || '{}');
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(progressKey) || '{}') || {}; } catch {}
     const controller = new AbortController();
     const eventBus = new EventBus();
     const linkService = new PDFLinkService({
@@ -87,7 +88,7 @@ export function PdfReader({ record, onLoaded, onToast }) {
     setPasswordIncorrect(false);
 
     function saveProgress() {
-      if (progress) localStorage.setItem(progressKey, JSON.stringify(progress));
+      if (progress) { try { localStorage.setItem(progressKey, JSON.stringify(progress)); } catch {} }
     }
 
     eventBus.on('pagesinit', () => {
@@ -207,18 +208,20 @@ export function PdfReader({ record, onLoaded, onToast }) {
   useEffect(() => {
     function onKeyDown(event) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        if (status !== 'ready') return;
         event.preventDefault();
         setSearchOpen(true);
         searchInput.current?.focus();
         searchInput.current?.select();
-      } else if (event.key === 'Escape') {
-        setSearchOpen(false);
-        setOutlineOpen(false);
+      } else if (event.key === 'Escape' && (searchOpen || outlineOpen)) {
+        event.preventDefault();
+        if (searchOpen) setSearchOpen(false);
+        else setOutlineOpen(false);
       }
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [status, searchOpen, outlineOpen]);
 
   useEffect(() => {
     if (searchOpen) searchInput.current?.focus();
@@ -248,12 +251,15 @@ export function PdfReader({ record, onLoaded, onToast }) {
     }
   }
 
-  function goToPage(value) {
+  function goToPage(value, { force = false } = {}) {
     const next = Number.parseInt(value, 10);
     if (Number.isFinite(next) && runtime.current) {
+      const clamped = Math.max(1, Math.min(next, total));
       const viewer = runtime.current.viewer;
-      viewer.currentPageNumber = Math.max(1, Math.min(next, total));
-      fitCurrentPage(viewer);
+      if (force || clamped !== viewer.currentPageNumber) {
+        viewer.currentPageNumber = clamped;
+        fitCurrentPage(viewer);
+      }
     }
     setPageInput(String(runtime.current?.viewer.currentPageNumber || page));
   }
@@ -283,7 +289,7 @@ export function PdfReader({ record, onLoaded, onToast }) {
       <div className="pdf-page-controls">
         <span className="pdf-format"><FilePdf size={17} weight="light" />PDF</span>
         <button className="icon-button" type="button" title="上一页" aria-label="上一页" disabled={!ready || page <= 1} onClick={() => goToPage(page - 1)}><CaretLeft size={18} /></button>
-        <form className="pdf-page-number" onSubmit={(event) => { event.preventDefault(); goToPage(pageInput); }}>
+        <form className="pdf-page-number" onSubmit={(event) => { event.preventDefault(); goToPage(pageInput, { force: true }); }}>
           <input type="number" min="1" max={total || 1} inputMode="numeric" aria-label="页码" value={pageInput} disabled={!ready} onFocus={(event) => event.target.select()} onChange={(event) => setPageInput(event.target.value)} onBlur={() => goToPage(pageInput)} />
           <span>/ {total || '—'}</span>
         </form>

@@ -223,6 +223,7 @@ input[type='search']::-webkit-search-cancel-button { display: none; }
 .install-note { display: block; margin-top: 16px; padding-top: 15px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
 .empty-state { max-width: 560px; margin: auto; padding: 9vh 35px 50px; text-align: center; display: flex; align-items: center; flex-direction: column; }
 .empty-state > img { width: 100px; height: 100px; mix-blend-mode: multiply; }
+[data-theme='dark'] .empty-state > img { mix-blend-mode: normal; border-radius: 14px; }
 .eyebrow { font-size: 10px; letter-spacing: .24em; color: var(--muted); margin: 12px 0 22px; }
 .empty-state h1 { font-family: var(--serif); font-size: 44px; line-height: 1.55; font-weight: 600; margin: 0; }
 .empty-state p { font-size: 14px; color: var(--secondary); margin: 24px 0 30px; }
@@ -349,7 +350,7 @@ input[type='search']::-webkit-search-cancel-button { display: none; }
 .article-content .xlsx-grid .sheet-index { min-width:36px; position:sticky; left:0; z-index:1; }
 .article-content .xlsx-grid .sheet-number { text-align:right; font-variant-numeric:tabular-nums; }
 .article-content .xlsx-grid td[title] { text-decoration:underline dotted; text-underline-offset:3px; }
-.pptx-canvas { width:100%; container-type:inline-size; position:relative; overflow:hidden; isolation:isolate; border:1px solid var(--line); border-radius:3px; box-sizing:content-box; font-family:Arial,"Noto Sans",sans-serif; letter-spacing:0; line-height:1.15; }
+.pptx-canvas { width:100%; container-type:inline-size; position:relative; overflow:hidden; isolation:isolate; border:1px solid var(--line); border-radius:3px; box-sizing:border-box; font-family:Arial,"Noto Sans",sans-serif; letter-spacing:0; line-height:1.15; }
 .pptx-shape { position:absolute; display:flex; flex-direction:column; box-sizing:border-box; overflow:hidden; min-width:0; font-size:2.2cqw; }
 .article-content .pptx-shape p { margin:0 0 .2em; line-height:1.15; white-space:pre-wrap; overflow-wrap:break-word; }
 .article-content .pptx-shape img { display:block; width:100%; height:100%; max-width:none; object-fit:fill; margin:0; border-radius:0; }
