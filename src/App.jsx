@@ -56,6 +56,7 @@ export function App() {
   const [source, setSource] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
   const [matches, setMatches] = useState(0);
   const [matchIndex, setMatchIndex] = useState(0);
   const [progress, setProgress] = useState(0);
@@ -125,8 +126,8 @@ export function App() {
 
   useEffect(() => {
     let current = true;
-    setSource(false); setError(''); setPanel(null); setQuery(''); setSearchOpen(false); setParsed(null);
-    if (!activeId) { setRecord(null); setLoading(false); return; }
+    setSource(false); setError(''); setPanel(null); setQuery(''); setSearchTerm(''); setSearchOpen(false); setParsed(null);
+    if (!activeId) { setRecord(null); setLoading(false); document.title = '纸间 · Leaf'; return; }
     setLoading(true);
     writeStorage('leaf.active', activeId);
     getDocument(activeId).then((doc) => { if (current) setRecord(doc); }).catch((e) => { if (current) { setError(e.message); setLoading(false); } });
@@ -207,13 +208,20 @@ export function App() {
   }, [activeId, parsed, loading, record]);
 
   useEffect(() => {
+    if (!query.trim()) { setSearchTerm(''); return; }
+    // Wait for a pause in typing so long documents are not searched on every keystroke.
+    const timer = setTimeout(() => setSearchTerm(query), 220);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
     if (!article.current || !parsed) return;
-    const result = applySearch(article.current, searchOpen ? query : '');
+    const result = applySearch(article.current, searchOpen ? searchTerm : '');
     searchResult.current = result;
     setMatches(result.count); setMatchIndex(0);
     if (result.count) result.focus(0);
     return () => { result.clear(); searchResult.current = null; };
-  }, [query, searchOpen, parsed, source, editing]);
+  }, [searchTerm, searchOpen, parsed, source, editing]);
 
   useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
 
@@ -235,6 +243,8 @@ export function App() {
 
   async function importFiles(fileList) {
     const files = Array.from(fileList || []);
+    // Clear the picker now so choosing the same file again still triggers a change.
+    if (picker.current) picker.current.value = '';
     if (!files.length) return;
     const images = files.filter((file) => file.type.startsWith('image/')).map((file) => ({ name: file.webkitRelativePath || file.name, blob: file }));
     const readable = files.filter((file) => SUPPORTED_EXTENSIONS.includes(`.${file.name.split('.').pop().toLowerCase()}`));
@@ -252,7 +262,6 @@ export function App() {
       setToast(readable.length === 1 ? '文档已放进书架' : `${readable.length} 份文档已放进书架`);
       navigator.storage?.persist?.();
     } catch (e) { setToast(`文档未能保存：${e.message}`); }
-    if (picker.current) picker.current.value = '';
   }
 
   async function chooseDocument(id) {
@@ -399,7 +408,9 @@ export function App() {
     const link = event.target.closest('a');
     if (!link) return;
     const href = link.getAttribute('href');
-    if (href?.startsWith('#')) {
+    if (href === null) return;
+    if (!href.trim()) { event.preventDefault(); return; }
+    if (href.startsWith('#')) {
       event.preventDefault();
       const id = safeDecode(href.slice(1));
       const anchor = document.getElementById(id) || document.getElementById(`section-${id}`);
@@ -408,7 +419,7 @@ export function App() {
         if (/^H[1-6]$/.test(anchor.tagName)) setActiveHeading(anchor.id);
         setDrawer(null);
       }
-    } else if (href && !/^[a-z][a-z\d+.-]*:/i.test(href)) {
+    } else if (!/^[a-z][a-z\d+.-]*:/i.test(href)) {
       event.preventDefault();
       const [path, fragment] = href.split('#');
       const targetName = safeDecode(path.split('?')[0].split('/').pop());
@@ -425,6 +436,15 @@ export function App() {
       }
       else setToast('先将链接指向的文档加入书架');
     }
+  }
+
+  function pdfLoaded({ title }) {
+    // Use the title stored in the PDF itself for the tab and bookshelf search when it has one.
+    const id = record?.id;
+    title = title?.replace(/^Microsoft (?:Word|PowerPoint|Excel) - /i, '').trim();
+    if (!id || !title || /^untitled$/i.test(title)) return;
+    document.title = `${title} · 纸间 Leaf`;
+    updateDocumentMetadata(id, { title }).then(refreshLibrary).catch(() => {});
   }
 
   async function installApp() {
@@ -489,7 +509,7 @@ export function App() {
         </div>
       </header>
 
-      {searchOpen && !isPdf && <div className="search-bar"><MagnifyingGlass size={19} /><input ref={searchInput} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); moveMatch(e.shiftKey ? -1 : 1); } }} placeholder="在文档中查找…" aria-label="查找内容" /><span className="search-count" aria-live="polite">{query ? matches ? `${matchIndex + 1} / ${matches}` : '无匹配' : ''}</span><IconButton label="上一个匹配" disabled={!matches} onClick={() => moveMatch(-1)}><ArrowUp size={18} /></IconButton><IconButton label="下一个匹配" disabled={!matches} onClick={() => moveMatch(1)}><ArrowDown size={18} /></IconButton><IconButton label="关闭查找" onClick={() => setSearchOpen(false)}><X size={18} /></IconButton></div>}
+      {searchOpen && !isPdf && <div className="search-bar"><MagnifyingGlass size={19} /><input ref={searchInput} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); if (query !== searchTerm) setSearchTerm(query); else moveMatch(e.shiftKey ? -1 : 1); } }} placeholder="在文档中查找…" aria-label="查找内容" /><span className="search-count" aria-live="polite">{query.trim() && query === searchTerm ? matches ? `${matchIndex + 1} / ${matches}` : '无匹配' : ''}</span><IconButton label="上一个匹配" disabled={!matches} onClick={() => moveMatch(-1)}><ArrowUp size={18} /></IconButton><IconButton label="下一个匹配" disabled={!matches} onClick={() => moveMatch(1)}><ArrowDown size={18} /></IconButton><IconButton label="关闭查找" onClick={() => setSearchOpen(false)}><X size={18} /></IconButton></div>}
 
       {panel && <button className="popover-backdrop" aria-label="关闭菜单" onClick={() => setPanel(null)} />}
       {panel === 'appearance' && !isPdf && <section className="popover appearance-panel" role="dialog" aria-label="阅读设置">
@@ -518,7 +538,7 @@ export function App() {
 
       {panel === 'install' && <section className="popover install-panel" role="dialog" aria-label="安装纸间"><div className="popover-heading"><span>把纸间放在手边</span><IconButton label="关闭安装说明" onClick={() => setPanel(null)}><X size={18} /></IconButton></div><img src="/icons/icon-192.png" className="install-icon" alt="纸间应用图标" /><h3>像 App 一样打开</h3><p><strong>iPhone / iPad</strong><br />在 Safari 中打开，轻点「分享」，选择「添加到主屏幕」。</p><p><strong>MacBook</strong><br />Safari 菜单「文件」→「添加到程序坞」。</p><p><strong>Windows</strong><br />在 Edge 或 Chrome 地址栏选择「安装应用」。</p><span className="install-note">纸间 {version} · 文档和阅读进度保存在当前设备。</span></section>}
 
-      {editing ? <DocumentEditor key={editor.draft.id} draft={editor.draft} status={editor.status} error={editor.error} onChange={editor.change} onSave={() => editor.flush().catch(() => {})} onDone={finishEditing} /> : isPdf ? <Suspense fallback={<div className="loading-state" role="status"><BookOpen size={30} weight="light" /><span>正在打开 PDF…</span></div>}><PdfReader key={record.id} record={record} onToast={setToast} /></Suspense> : <>
+      {editing ? <DocumentEditor key={editor.draft.id} draft={editor.draft} status={editor.status} error={editor.error} onChange={editor.change} onSave={() => editor.flush().catch(() => {})} onDone={finishEditing} /> : isPdf ? <Suspense fallback={<div className="loading-state" role="status"><BookOpen size={30} weight="light" /><span>正在打开 PDF…</span></div>}><PdfReader key={record.id} record={record} onLoaded={pdfLoaded} onToast={setToast} /></Suspense> : <>
       <div className={`reading-layout ${source ? 'source-layout' : ''}`}>
         <div ref={scrollArea} className="document-scroll" onScroll={updateScroll}>
           {!activeId && ready ? <div className="empty-state"><img src="/icons/icon-192.png" alt="" /><span className="eyebrow">纸间 LEAF</span><h1>留一点时间，<br />给文字。</h1><p>打开一份文档，或写下新的一页。</p><div className="empty-actions"><button className="open-document" onClick={openPicker}><Plus size={21} />打开文档</button><button className="new-document" onClick={openNewDocument}><FilePlus size={21} />新建文档</button></div><span className="supported-formats">TXT · Markdown · PDF · DOCX · EPUB · XLSX · PPTX · RTF · HTML · JSON · CSV</span><span className="drop-hint">也可以将文件拖到这里</span></div> : error ? <div className="error-state"><FileText size={35} weight="light" /><h2>文档没有打开</h2><p>{error}</p><button className="open-document" onClick={openPicker}>打开其他文档</button></div> : loading || !parsed ? <div className="loading-state" role="status"><BookOpen size={30} weight="light" /><span>正在翻开这一页…</span></div> : <div className={`reading-page font-${prefs.font} ${source ? 'showing-source' : ''}`}>
