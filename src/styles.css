@@ -359,4 +359,6 @@ input[type='search']::-webkit-search-cancel-button { display: none; }
 .article-content .pptx-table td { padding:.25em; min-width:0; border:1px solid #b7b7b7; vertical-align:middle; }
 .pptx-unavailable { margin:auto; color:#777; font-size:1.8cqw; }
 .pptx-chart-text { padding:.4em; }
+.article-content .pptx-bullet { display:inline-block; box-sizing:border-box; text-indent:0; padding-right:.35em; }
 .format-rtf p { white-space:pre-wrap; tab-size:4; }
+.format-rtf .rtf-footnote { font-size:.88em; color:var(--secondary); }

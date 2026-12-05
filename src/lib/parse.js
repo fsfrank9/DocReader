@@ -161,6 +161,40 @@ function resolveImages(body, name, assets) {
   return [...urls.values()];
 }
 
+// Re-indent JSON without re-serializing it, so numbers, escapes and repeated keys stay as written.
+function formatJson(text) {
+  JSON.parse(text);
+  const space = (char) => char === ' ' || char === '\n' || char === '\r' || char === '\t';
+  const parts = [];
+  let depth = 0;
+  const newline = () => `\n${'  '.repeat(depth)}`;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      let end = i + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      parts.push(text.slice(i, end + 1));
+      i = end;
+    } else if (char === '{' || char === '[') {
+      let next = i + 1;
+      while (space(text[next])) next++;
+      if (text[next] === (char === '{' ? '}' : ']')) {
+        parts.push(char + text[next]);
+        i = next;
+      } else {
+        depth++;
+        parts.push(char + newline());
+      }
+    } else if (char === '}' || char === ']') {
+      depth--;
+      parts.push(newline() + char);
+    } else if (char === ',') parts.push(`,${newline()}`);
+    else if (char === ':') parts.push(': ');
+    else if (!space(char)) parts.push(char);
+  }
+  return parts.join('');
+}
+
 function readingStats(text) {
   const chinese = text.match(/\p{Script=Han}/gu)?.length || 0;
   const words = chinese + (text.replace(/\p{Script=Han}/gu, ' ').match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length || 0);
@@ -205,7 +239,9 @@ export async function parseDocument({ name, blob, encoding = 'auto', assets = []
     resolvedEncoding = 'binary';
   } else if (format === 'docx') {
     const { default: mammoth } = await import('mammoth/mammoth.browser.js');
-    const result = await mammoth.convertToHtml({ arrayBuffer: await blob.arrayBuffer() });
+    let result;
+    try { result = await mammoth.convertToHtml({ arrayBuffer: await blob.arrayBuffer() }); }
+    catch { throw new Error('文件已损坏，或不是有效的 DOCX 文件'); }
     html = result.value;
     text = readableText(new DOMParser().parseFromString(html, 'text/html').body).trim();
     resolvedEncoding = 'unicode';
@@ -217,7 +253,9 @@ export async function parseDocument({ name, blob, encoding = 'auto', assets = []
       title = source.title || title;
       html = source.body.innerHTML;
     } else if (format === 'json') {
-      const formatted = JSON.stringify(JSON.parse(text), null, 2);
+      // Invalid JSON (or JSON Lines) is still shown as written instead of failing to open.
+      let formatted = text;
+      try { formatted = formatJson(text); } catch {}
       html = `<pre><code class="language-json">${highlight(formatted, 'json')}</code></pre>`;
     } else if (format === 'csv' || format === 'tsv') html = await renderDelimited(text, format);
     else html = `<pre class="plain-text"><span>${escapeHtml(text)}</span></pre>`;

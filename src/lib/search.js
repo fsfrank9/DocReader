@@ -1,11 +1,13 @@
 const blockSelector = 'p,li,h1,h2,h3,h4,h5,h6,td,th,pre,blockquote';
 const excludedSelector = 'script,style,textarea,button,.code-toolbar,.katex-mathml';
+// Each highlighted text node is swapped for a wrapper; clearing puts the original node back.
+// This avoids Node.normalize(), which takes tens of seconds on large documents.
+const originals = new WeakMap();
 
 function clearHighlights(root) {
-  for (const mark of root.querySelectorAll('mark[data-leaf-search]')) {
-    mark.replaceWith(...mark.childNodes);
+  for (const wrapper of root.querySelectorAll('span[data-leaf-search]')) {
+    wrapper.replaceWith(originals.get(wrapper) ?? wrapper.textContent);
   }
-  root.normalize();
 }
 
 export function applySearch(root, query) {
@@ -67,20 +69,22 @@ export function applySearch(root, query) {
     }
     if (!pieces.length) continue;
 
-    const fragment = document.createDocumentFragment();
+    const value = entry.node.nodeValue;
+    const wrapper = document.createElement('span');
+    wrapper.dataset.leafSearch = '';
     let offset = 0;
     for (const piece of pieces) {
-      fragment.append(document.createTextNode(entry.node.nodeValue.slice(offset, piece.start)));
+      if (piece.start > offset) wrapper.append(value.slice(offset, piece.start));
       const mark = document.createElement('mark');
       mark.className = 'search-hit';
-      mark.dataset.leafSearch = '';
-      mark.textContent = entry.node.nodeValue.slice(piece.start, piece.end);
-      fragment.append(mark);
+      mark.textContent = value.slice(piece.start, piece.end);
+      wrapper.append(mark);
       groups[piece.index].push(mark);
       offset = piece.end;
     }
-    fragment.append(document.createTextNode(entry.node.nodeValue.slice(offset)));
-    entry.node.replaceWith(fragment);
+    if (offset < value.length) wrapper.append(value.slice(offset));
+    originals.set(wrapper, entry.node);
+    entry.node.replaceWith(wrapper);
   }
 
   return { count: groups.length, focus, clear };

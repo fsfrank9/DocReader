@@ -134,35 +134,81 @@ function columnLabel(n) { let s='';while(n){n--;s=String.fromCharCode(65+n%26)+s
 
 function cellRef(ref) { return [columnNumber(ref),Number(String(ref).match(/\d+$/)?.[0])||0]; }
 
+const builtinNumberFormats={1:'0',2:'0.00',3:'#,##0',4:'#,##0.00',5:'$#,##0',6:'$#,##0',7:'$#,##0.00',8:'$#,##0.00',9:'0%',10:'0.00%',11:'0.00E+00',14:'m/d/yy',15:'d-mmm-yy',16:'d-mmm',17:'mmm-yy',18:'h:mm AM/PM',19:'h:mm:ss AM/PM',20:'h:mm',21:'h:mm:ss',22:'m/d/yy h:mm',27:'yyyy/m/d',28:'m/d',29:'m/d',30:'m/d/yy',31:'yyyy/m/d',32:'h:mm',33:'h:mm:ss',34:'h:mm',35:'h:mm:ss',36:'yyyy/m/d',37:'#,##0 ;(#,##0)',38:'#,##0 ;[Red](#,##0)',39:'#,##0.00;(#,##0.00)',40:'#,##0.00;[Red](#,##0.00)',41:'#,##0',42:'$#,##0',43:'#,##0.00',44:'$#,##0.00',45:'mm:ss',46:'[h]:mm:ss',47:'mm:ss.0',49:'@',50:'yyyy/m/d',51:'m/d',52:'yyyy/m',53:'m/d',54:'m/d',55:'h:mm',56:'h:mm:ss',57:'yyyy/m/d',58:'m/d'};
+
+function excelExponent(text,digits=2) { return text.replace(/e([+-])(\d+)$/i,(_,sign,exp)=>'E'+sign+exp.padStart(digits,'0')); }
+
+// Excel's General format shows about ten significant digits and switches to scientific notation for extreme values.
+function generalNumber(n) {
+  const abs=Math.abs(n);
+  if(abs!==0&&(abs>=1e11||abs<1e-9))return excelExponent(n.toExponential(5).replace(/\.?0+e/,'e'));
+  return excelExponent(String(Number(n.toPrecision(10))));
+}
+
+function formatLiteral(tokens) { return tokens.map(t=>t[0]==='"'?t.slice(1,-1):t[0]==='\\'?t[1]:t[0]==='_'?' ':t[0]==='*'?'':t).join(''); }
+
 function spreadsheetNumber(value,format,id,date1904) {
   if(value==='' || !Number.isFinite(Number(value)))return value;
   const n=Number(value);
-  const builtins={1:'0',2:'0.00',3:'#,##0',4:'#,##0.00',5:'$#,##0',6:'$#,##0',7:'$#,##0.00',8:'$#,##0.00',9:'0%',10:'0.00%',11:'0.00E+00',14:'m/d/yy',15:'d-mmm-yy',16:'d-mmm',17:'mmm-yy',18:'h:mm AM/PM',19:'h:mm:ss AM/PM',20:'h:mm',21:'h:mm:ss',22:'m/d/yy h:mm',27:'yyyy/m/d',28:'m/d',29:'m/d',30:'m/d/yy',31:'yyyy/m/d',32:'h:mm',33:'h:mm:ss',34:'h:mm',35:'h:mm:ss',36:'yyyy/m/d',37:'#,##0',38:'#,##0',39:'#,##0.00',40:'#,##0.00',41:'#,##0',42:'$#,##0',43:'#,##0.00',44:'$#,##0.00',45:'mm:ss',46:'[h]:mm:ss',47:'mm:ss.0',49:'@',50:'yyyy/m/d',51:'m/d',52:'yyyy/m',53:'m/d',54:'m/d',55:'h:mm',56:'h:mm:ss',57:'yyyy/m/d',58:'m/d'};
-  const pattern=format||builtins[id]||'General';
-  if(pattern==='General'||pattern==='@')return value;
-  const f=pattern.split(';')[n<0&&pattern.includes(';')?1:0].replace(/"[^"]*"|\\.|_\S|\*\S|\[(?!h+\]|m+\]|s+\])[^\]]*\]/gi,'');
-  if(/[ymdhs]/i.test(f)&&!/[eE][+-]/.test(f)) {
+  const pattern=format||builtinNumberFormats[id]||'General';
+  if(pattern==='@')return value;
+  if(/^general$/i.test(pattern))return generalNumber(n);
+  // Sections are positive;negative;zero;text. A dedicated negative section shows the absolute value with its own signs.
+  const sections=pattern.split(';');
+  const negativeSection=n<0&&sections.length>1, zeroSection=n===0&&sections.length>2;
+  const section=negativeSection?sections[1]:zeroSection?sections[2]:sections[0];
+  const f=section.replace(/"[^"]*"|\\.|_\S|\*\S|\[(?!h+\]|m+\]|s+\])[^\]]*\]/gi,'');
+  const core=f.replace(/AM\/PM|A\/P/gi,'');
+  if(/[ymdhs]/i.test(core)&&!/[eE][+-]/.test(core)) {
     if(/\[h+\]/i.test(f)) {
       const sign=n<0?'-':'', totalSec=Math.round(Math.abs(n)*86400);
       const hh=Math.floor(totalSec/3600), mm=Math.floor((totalSec%3600)/60), ss=totalSec%60;
       return sign+hh+':'+String(mm).padStart(2,'0')+(/s/i.test(f)?':'+String(ss).padStart(2,'0'):'');
     }
-    if(!date1904 && Math.floor(n)===60 && /[yd]/i.test(f))return '1900-02-29'+(/[hs]/i.test(f)?' '+new Date(Math.round((n%1)*86400000)).toISOString().slice(11,19):'');
+    if(!date1904 && Math.floor(n)===60 && /[yd]/i.test(core))return '1900-02-29'+(/[hs]/i.test(core)?' '+new Date(Math.round((n%1)*86400000)).toISOString().slice(11,19):'');
     const day=Math.floor(n), base=Date.UTC(date1904?1904:1899,date1904?0:11,date1904?1:31);
     const d=new Date(base+Math.round((n-(!date1904&&day>=60?1:0))*86400000));
     if(!Number.isFinite(d.getTime()))return value;
-    const iso=d.toISOString(), hasDate=/[yd]/i.test(f)||(/m/i.test(f)&&!/[hs]/i.test(f));
-    const hasTime=/[hs]/i.test(f);
-    return (hasDate?iso.slice(0,10):'')+(hasDate&&hasTime?' ':'')+(hasTime?iso.slice(11,/s/i.test(f)?19:16):'')||value;
+    const hasDate=/[yd]/i.test(core)||(/m/i.test(core)&&!/[hs]/i.test(core));
+    let time='';
+    if(/[hs]/i.test(core)) {
+      const pad=v=>String(v).padStart(2,'0'), hours=d.getUTCHours(), marker=f.match(/AM\/PM|A\/P/i)?.[0];
+      const seconds=/s/i.test(core)?':'+pad(d.getUTCSeconds()):'';
+      const suffix=marker?' '+(marker.length>3?(hours<12?'AM':'PM'):(hours<12?'A':'P')):'';
+      time=/h/i.test(core)?(marker?String(hours%12||12):pad(hours))+':'+pad(d.getUTCMinutes())+seconds+suffix:pad(d.getUTCMinutes())+seconds;
+    }
+    return [hasDate?d.toISOString().slice(0,10):'',time].filter(Boolean).join(' ')||value;
   }
-  const p=f.match(/\.([0#]+)/), places=Math.min(15,p?.[1].length||0);
-  const required=Math.min(places,(p?.[1].match(/0/g)||[]).length);
-  if(/E[+-]/i.test(f))return n.toExponential(places);
-  if(!/[0#]/.test(f))return value;
-  if(/^[0]+$/.test(f)&&Number.isInteger(n))return (n<0?'-':'')+String(Math.abs(n)).padStart(f.length,'0');
-  const symbol=pattern.match(/\[\$([^\]-]+)(?:-[^\]]*)?\]/)?.[1]||pattern.match(/[$€£¥₹]/)?.[0]||'';
-  const out=new Intl.NumberFormat('en-US',{useGrouping:f.includes(','),minimumFractionDigits:required,maximumFractionDigits:places,style:f.includes('%')?'percent':'decimal'}).format(n);
-  return symbol+out;
+  let abs=Math.abs(n);
+  const sign=n<0&&!negativeSection?'-':'';
+  // Currency tags such as [$¥-804] become literal text; other bracketed codes ([Red], [>=100]) are dropped.
+  const body=section.replace(/\[\$([^\]-]*)(?:-[^\]]*)?\]/g,(_,symbol)=>symbol?'"'+symbol.replace(/"/g,'')+'"':'').replace(/\[[^\]]*\]/g,'');
+  const tokens=body.match(/"[^"]*"|\\.|_.|\*.|[\s\S]/g)||[];
+  if(/general/i.test(body)) {
+    const [before,after='']=body.split(/general/i);
+    return sign+formatLiteral(before.match(/"[^"]*"|\\.|_.|\*.|[\s\S]/g)||[])+generalNumber(abs)+formatLiteral(after.match(/"[^"]*"|\\.|_.|\*.|[\s\S]/g)||[]);
+  }
+  const placeholder=t=>t==='0'||t==='#'||t==='?';
+  const first=tokens.findIndex(placeholder), last=tokens.findLastIndex(placeholder);
+  if(first<0)return formatLiteral(tokens);
+  let after=last+1;
+  while(tokens[after]===',') { abs/=1000; after++; }
+  abs*=100**tokens.filter(t=>t==='%').length;
+  const span=tokens.slice(first,last+1).join(''), prefix=formatLiteral(tokens.slice(0,first)), suffix=formatLiteral(tokens.slice(after));
+  const exponent=span.match(/^(.*?)E[+-](.*)$/i);
+  if(exponent) {
+    const places=(exponent[1].split('.')[1]||'').replace(/[^0#?]/g,'').length;
+    return sign+prefix+excelExponent(abs.toExponential(Math.min(20,places)),Math.max(1,exponent[2].replace(/[^0#?]/g,'').length))+suffix;
+  }
+  const [whole,fraction='']=span.split('.');
+  const decimals=fraction.replace(/[^0#?]/g,'');
+  const out=new Intl.NumberFormat('en-US',{
+    useGrouping:whole.includes(','),
+    minimumIntegerDigits:Math.min(21,Math.max(1,(whole.match(/0/g)||[]).length)),
+    minimumFractionDigits:Math.min(20,(decimals.match(/0/g)||[]).length),
+    maximumFractionDigits:Math.min(20,decimals.length),
+  }).format(abs);
+  return sign+prefix+out+suffix;
 }
 
 function worksheetStyles(doc) {
@@ -276,33 +322,66 @@ function pptBox(xfrm) {
   return off&&ext?{x:num(off,'x'),y:num(off,'y'),w:num(ext,'cx'),h:num(ext,'cy'),rot:num(xfrm,'rot')/60000}:null;
 }
 
-function pptText(body,layoutBody,masterBody,ph,theme,slideWidth) {
+const symbolBullets={'§':'▪','Ø':'➢','ü':'✓','q':'❑','v':'❖','n':'■','l':'●','·':'•'};
+
+function autoNumber(type,n) {
+  const roman=v=>[[1000,'m'],[900,'cm'],[500,'d'],[400,'cd'],[100,'c'],[90,'xc'],[50,'l'],[40,'xl'],[10,'x'],[9,'ix'],[5,'v'],[4,'iv'],[1,'i']].reduce((s,[k,r])=>{while(v>=k){s+=r;v-=k;}return s;},'');
+  const alpha=v=>{let s='';while(v>0){v--;s=String.fromCharCode(97+v%26)+s;v=Math.floor(v/26);}return s;};
+  let label=/^alpha/.test(type)?alpha(n):/^roman/.test(type)?roman(n):String(n);
+  if(/Uc/.test(type))label=label.toUpperCase();
+  return /ParenBoth$/.test(type)?'('+label+')':/ParenR$/.test(type)?label+')':/Period$/.test(type)?label+'.':label;
+}
+
+// Paragraph properties are inherited: slide paragraph, shape list style, layout and master placeholders, then the master's text styles.
+function pptText(body,layoutBody,masterBody,ph,theme,slideWidth,textStyle) {
   if(!body)return '';
-  const paragraphs=children(body,'p'), out=[];
-  const lvlStyle=(b,lvl)=>child(child(b,'lstStyle'),'lvl'+(lvl+1)+'pPr');
-  for(const p of paragraphs) {
-    const pp=child(p,'pPr'), lvl=num(pp,'lvl'), inherited=child(children(layoutBody,'p')[0],'pPr')||lvlStyle(layoutBody,lvl)||child(children(masterBody,'p')[0],'pPr')||lvlStyle(masterBody,lvl);
-    const def=child(pp,'defRPr')||child(inherited,'defRPr');
-    const isTitle=['title','ctrTitle'].includes(ph?.type), size=num(def,'sz',isTitle?3200:1800)/100;
-    const align=attr(pp,'algn',attr(inherited,'algn','l')), pCss=['text-align:'+({ctr:'center',r:'right',just:'justify',l:'left'}[align]||'left'),'font-size:'+(size*12700/slideWidth*100)+'cqw'];
-    const margin=num(pp,'marL',num(inherited,'marL'));if(margin)pCss.push('padding-left:'+(margin/slideWidth*100)+'cqw');
-    let prefix='';
-    if(!child(pp,'buNone')){const bu=child(pp,'buChar')||child(inherited,'buChar');if(bu)prefix=esc(attr(bu,'char','•'))+' ';else if(child(pp,'buAutoNum'))prefix='• ';}
+  const out=[], counters=[];
+  const lvlStyle=(holder,lvl)=>child(child(holder,'lstStyle'),'lvl'+(lvl+1)+'pPr');
+  const cqw=v=>v/slideWidth*100+'cqw';
+  for(const p of children(body,'p')) {
+    const pp=child(p,'pPr'), lvl=Math.min(8,num(pp,'lvl'));
+    const chain=[pp,lvlStyle(body,lvl),lvlStyle(layoutBody,lvl),lvlStyle(masterBody,lvl),child(textStyle,'lvl'+(lvl+1)+'pPr')].filter(Boolean);
+    const value=(nodes,name,fallback)=>{const n=nodes.find(n=>attr(n,name)!=='');return n?attr(n,name):fallback;};
+    const defs=chain.map(n=>child(n,'defRPr')).filter(Boolean);
+    const defFill=defs.map(n=>child(n,'solidFill')).find(Boolean);
+    const isTitle=['title','ctrTitle'].includes(ph?.type), size=Number(value(defs,'sz',isTitle?3200:1800))/100;
+    const align=value(chain,'algn','l'), pCss=['text-align:'+({ctr:'center',r:'right',just:'justify',l:'left'}[align]||'left'),'font-size:'+cqw(size*12700)];
+    const margin=Number(value(chain,'marL',0))||0, indent=Number(value(chain,'indent',0))||0;
+    if(margin)pCss.push('padding-left:'+cqw(margin));
+    if(indent)pCss.push('text-indent:'+cqw(indent));
     const runs=children(p).map(r=>{
       if(r.localName==='br')return '<br>';
       if(!['r','fld'].includes(r.localName))return '';
       const t=child(r,'t')?.textContent??'', rp=child(r,'rPr'), css=[];
-      const color=pptColor(child(rp,'solidFill'),theme)||pptColor(child(def,'solidFill'),theme);if(color)css.push('color:'+color);
-      if(attr(rp,'b',attr(def,'b'))==='1')css.push('font-weight:700');
-      if(attr(rp,'i',attr(def,'i'))==='1')css.push('font-style:italic');
-      if(attr(rp,'u',attr(def,'u'))&&!['none',''].includes(attr(rp,'u',attr(def,'u'))))css.push('text-decoration:underline');
-      const sz=num(rp,'sz');if(sz)css.push('font-size:'+(sz/100*12700/slideWidth*100)+'cqw');
+      const color=pptColor(child(rp,'solidFill'),theme)||pptColor(defFill,theme);if(color)css.push('color:'+color);
+      const flag=name=>attr(rp,name,value(defs,name,''));
+      if(flag('b')==='1')css.push('font-weight:700');
+      if(flag('i')==='1')css.push('font-style:italic');
+      if(flag('u')&&flag('u')!=='none')css.push('text-decoration:underline');
+      const sz=num(rp,'sz');if(sz)css.push('font-size:'+cqw(sz/100*12700));
       return '<span'+(css.length?' style="'+css.join(';')+'"':'')+'>'+esc(t)+'</span>';
     }).join('');
+    // The nearest level that says anything about bullets decides; empty paragraphs never show one.
+    const bullets=chain.find(n=>child(n,'buNone')||child(n,'buChar')||child(n,'buAutoNum')||child(n,'buBlip'));
+    let prefix='';
+    counters.length=lvl+1;
+    if(runs.replace(/<[^>]+>/g,'').trim()&&bullets&&!child(bullets,'buNone')) {
+      const char=child(bullets,'buChar'), number=child(bullets,'buAutoNum');
+      if(number) {
+        counters[lvl]=(counters[lvl]??num(number,'startAt',1)-1)+1;
+        prefix=autoNumber(attr(number,'type','arabicPeriod'),counters[lvl]);
+      } else {
+        const font=attr(child(chain.find(n=>child(n,'buFont'))||null,'buFont'),'typeface');
+        const raw=attr(char,'char','•');
+        prefix=/wingdings|symbol/i.test(font)?symbolBullets[raw]||'•':raw;
+      }
+      prefix='<span class="pptx-bullet"'+(indent<0?' style="min-width:'+cqw(-indent)+'"':'')+'>'+esc(prefix)+'</span>';
+    } else counters[lvl]=undefined;
     out.push('<p style="'+pCss.join(';')+'">'+prefix+(runs||'&nbsp;')+'</p>');
   }
   return out.join('');
 }
+
 
 async function pptShape(shape,ctx,transform) {
   const {zip,rels,urls,cache,theme,W,H,layout,master}=ctx;
@@ -339,10 +418,13 @@ async function pptShape(shape,ctx,transform) {
       else content='<span class="pptx-unavailable">此图形对象暂不支持预览</span>';
     }
   } else {
-    const body=child(shape,'txBody'), bp=child(body,'bodyPr');
-    const anchor=attr(bp,'anchor');if(anchor==='ctr')css.push('justify-content:center');if(anchor==='b')css.push('justify-content:flex-end');
-    if(body){const margins=['tIns','rIns','bIns','lIns'].map((k,i)=>Math.max(0,num(bp,k,i%2?91440:45720))/W*100+'cqw');css.push('padding:'+margins.join(' '));}
-    content=pptText(body,child(lp,'txBody'),child(mp,'txBody'),ph,theme,W);
+    const body=child(shape,'txBody'), bodies=[body,child(lp,'txBody'),child(mp,'txBody')].map(b=>child(b,'bodyPr')).filter(Boolean);
+    const inheritedAttr=(name)=>{const n=bodies.find(n=>attr(n,name)!=='');return n?attr(n,name):'';};
+    const anchor=inheritedAttr('anchor');if(anchor==='ctr')css.push('justify-content:center');if(anchor==='b')css.push('justify-content:flex-end');
+    if(body){const margins=['tIns','rIns','bIns','lIns'].map((k,i)=>Math.max(0,Number(inheritedAttr(k)||(i%2?91440:45720)))/W*100+'cqw');css.push('padding:'+margins.join(' '));}
+    const styles=first(master,'txStyles'), type=ph?.type;
+    const textStyle=child(styles,!ph?'otherStyle':['title','ctrTitle'].includes(type)?'titleStyle':['body','obj','subTitle'].includes(type)?'bodyStyle':'otherStyle');
+    content=pptText(body,child(lp,'txBody'),child(mp,'txBody'),ph,theme,W,textStyle);
     if(shape.localName==='cxnSp'&&!fill){
       const vertical=BH>BW;
       css.push((vertical?'border-left:':'border-top:')+Math.max(.08,num(line,'w',12700)/W*100)+'cqw solid '+(stroke||'#777777'),vertical?'min-width:1px':'min-height:1px');
@@ -400,7 +482,7 @@ async function readRtf(blob,urls) {
     const rgb=['red','green','blue'].map(k=>s.match(new RegExp('\\\\'+k+'(\\d+)'))?.[1]);
     return rgb.every(v=>v!=null)?'#'+rgb.map(v=>Math.min(255,Number(v)).toString(16).padStart(2,'0')).join(''):'';
   });
-  const charsets={0:1252,77:10000,128:932,129:949,134:936,136:950,161:1253,162:1254,163:1258,177:1255,178:1256,186:1257,204:1251,222:874,238:1250,255:437};
+  const charsets={0:1252,2:'symbol',77:10000,128:932,129:949,134:936,136:950,161:1253,162:1254,163:1258,177:1255,178:1256,186:1257,204:1251,222:874,238:1250,255:437};
   const fonttbl=rtfGroup(source,'fonttbl');
   if(fonttbl){
     let flat='', depth=0, skipDepth=0;
@@ -419,8 +501,8 @@ async function readRtf(blob,urls) {
   }
   const initial=Number(source.match(/\\ansicpg(\d+)/)?.[1]||1252);
   const defaults={skip:false,uc:1,cp:initial,font:null,b:false,i:false,u:false,strike:false,vertical:'',size:0,fg:0,bg:0,align:'left',level:9,picture:null};
-  let state={...defaults},stack=[],fallback=0,bytes=[],runs=[],blocks=[],cells=[],cellParagraphs=[],table=[],inTable=false,paraProps=null,decoderCache=new Map();
-  const skipWords=new Set(['fonttbl','colortbl','stylesheet','info','generator','filetbl','listtable','listoverridetable','revtbl','rsidtbl','xmlnstbl','datastore','themedata','colorschememapping','header','headerl','headerr','headerf','footer','footerl','footerr','footerf','annotation','object','objdata','fldinst','nonshppict','shp','shpinst','listtext','pntext']);
+  let state={...defaults},stack=[],fallback=0,bytes=[],runs=[],blocks=[],cells=[],cellParagraphs=[],table=[],inTable=false,paraProps=null,decoderCache=new Map(),footnotes=[],outer=null;
+  const skipWords=new Set(['fonttbl','colortbl','stylesheet','info','generator','filetbl','listtable','listoverridetable','revtbl','rsidtbl','xmlnstbl','datastore','themedata','colorschememapping','header','headerl','headerr','headerf','footer','footerl','footerr','footerf','annotation','object','objdata','fldinst','nonshppict','shp','shpinst']);
   function write(s) {
     if(!s||state.skip||state.picture)return;
     paraProps={align:state.align,level:state.level};
@@ -438,6 +520,8 @@ async function readRtf(blob,urls) {
   function flushBytes() {
     if(!bytes.length)return;
     const cp=fonts.get(state.font)||state.cp;
+    // Symbol and Wingdings list bullets have no Unicode code page; map the common ones.
+    if(cp==='symbol'){write(bytes.map(b=>({0xb7:'•',0xa7:'▪',0xd8:'➢',0xfc:'✓'})[b]||String.fromCharCode(b)).join(''));bytes=[];return;}
     if(!decoderCache.has(cp)){try{decoderCache.set(cp,new TextDecoder(rtfCodePage(cp)));}catch{decoderCache.set(cp,new TextDecoder('windows-1252'));}}
     write(decoderCache.get(cp).decode(Uint8Array.from(bytes)));bytes=[];
   }
@@ -455,12 +539,15 @@ async function readRtf(blob,urls) {
     paraProps={align:state.align,level:state.level};
     runs.push('<img src="'+esc(u)+'" alt="RTF 图片">');
   }
+  // Footnote text is collected separately and listed after the body, like a printed page.
+  function startFootnote(){outer={runs,blocks,cells,cellParagraphs,table,inTable,paraProps};runs=[];blocks=[];cells=[];cellParagraphs=[];table=[];inTable=false;paraProps=null;}
+  function endFootnote(){if(inTable)finishRow();if(runs.length)finishParagraph();flushTable();footnotes.push(blocks.join(''));({runs,blocks,cells,cellParagraphs,table,inTable,paraProps}=outer);outer=null;}
   const control=/\\([a-z]+)(-?\d+)? ?/iy;
   const underlineWords=/^ul(?:d|dash|dashd|dashdd|db|hwave|ldash|th|thd|thdash|thdashd|thdashdd|thldash|uldbwave|w|wave)?$/;
   for(let i=0;i<source.length;) {
     const ch=source[i++];
     if(ch==='{'){flushBytes();stack.push(state);state={...state};continue;}
-    if(ch==='}'){flushBytes();fallback=0;const parent=stack.pop();if(state.picture&&state.picture!==parent?.picture)finishPicture(state.picture);state=parent||{...defaults};continue;}
+    if(ch==='}'){flushBytes();fallback=0;const parent=stack.pop();if(state.picture&&state.picture!==parent?.picture)finishPicture(state.picture);if(state.footnote&&!parent?.footnote)endFootnote();state=parent||{...defaults};continue;}
     if(ch==='\r'||ch==='\n')continue;
     if(ch!=='\\'){
       if(state.picture){state.picture.hex+=ch;continue;}
@@ -490,6 +577,8 @@ async function readRtf(blob,urls) {
     flushBytes();
     if(skipWords.has(k)){state.skip=true;continue;}
     if(k==='pict'){state.picture={type:'',hex:''};continue;}
+    if(k==='footnote'&&!state.footnote){state.footnote=true;startFootnote();continue;}
+    if(k==='chftn'){write(String(footnotes.length+1));continue;}
     if(k==='ansicpg'){state.cp=n;continue;}
     if(k==='f'){state.font=n;continue;}
     if(k==='uc'){state.uc=Math.max(0,n||0);continue;}
@@ -515,7 +604,8 @@ async function readRtf(blob,urls) {
     const special={emdash:'—',endash:'–',bullet:'•',lquote:'‘',rquote:'’',ldblquote:'“',rdblquote:'”',enspace:' ',emspace:' '};
     if(special[k])write(special[k]);
   }
-  flushBytes();if(inTable)finishRow();if(runs.length){flushTable();finishParagraph();}flushTable();
+  flushBytes();if(outer)endFootnote();if(inTable)finishRow();if(runs.length){flushTable();finishParagraph();}flushTable();
+  if(footnotes.length)blocks.push('<hr>',...footnotes.map(note=>'<div class="rtf-footnote">'+note+'</div>'));
   return {html:blocks.join('')||'<p></p>'};
 }
 
@@ -525,7 +615,9 @@ export async function readRichDocument({blob,format}) {
     let result;
     if(format==='rtf') result=await readRtf(blob,objectUrls);
     else {
-      const zip=await JSZip.loadAsync(await blob.arrayBuffer());
+      let zip;
+      try { zip=await JSZip.loadAsync(await blob.arrayBuffer()); }
+      catch { throw new Error('文件已损坏，或不是有效的 '+format.toUpperCase()+' 文件'); }
       if(format==='epub')result=await readEpub(zip,objectUrls);
       else if(format==='xlsx')result=await readXlsx(zip);
       else result=await readPptx(zip,objectUrls);
