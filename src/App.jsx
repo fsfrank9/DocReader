@@ -6,7 +6,7 @@ import {
 } from '@phosphor-icons/react';
 import { parseDocument, SUPPORTED_EXTENSIONS } from './lib/parse.js';
 import { ensureSamples, listDocuments, getDocument, getStoredDocument, saveDocument, removeDocument, updateDocumentMetadata, createTextDocument, addFileDocuments } from './lib/storage.js';
-import { desktop, fileName, resolvePath } from './lib/desktop.js';
+import { android, desktop, fileName, resolvePath } from './lib/desktop.js';
 import { applySearch } from './lib/search.js';
 import { decodeText, ENCODING_OPTIONS } from './lib/encoding.js';
 import { useDocumentEditor } from './lib/useDocumentEditor.js';
@@ -95,7 +95,7 @@ export function App() {
   }, []);
   const openPicker = useCallback(() => {
     if (!desktop) { picker.current?.click(); return; }
-    withDialog(async () => desktopActions.current.openPaths(await desktop.pickDocuments()));
+    withDialog(async () => desktopActions.current.openHandedOver(await desktop.pickDocuments()));
   }, [withDialog]);
   const editor = useDocumentEditor({ onSaved: refreshLibrary });
   const editing = Boolean(editor.draft);
@@ -276,13 +276,17 @@ export function App() {
       desktop.openExternal(link.href).catch(() => {});
     };
     const focused = () => { refreshLibrary(); desktopActions.current.watch().catch(() => {}); };
+    // On Android, opening a document from another app brings 纸间 back to the front.
+    const shown = () => { if (android && !document.hidden) desktopActions.current.openQueued().catch(() => {}); };
     const timer = setInterval(() => desktopActions.current.watch().catch(() => {}), 4000);
     document.addEventListener('click', openLink, true);
+    document.addEventListener('visibilitychange', shown);
     window.addEventListener('focus', focused);
     return () => {
       stops.forEach((stop) => stop());
       clearInterval(timer);
       document.removeEventListener('click', openLink, true);
+      document.removeEventListener('visibilitychange', shown);
       window.removeEventListener('focus', focused);
     };
   }, [refreshLibrary]);
@@ -331,6 +335,14 @@ export function App() {
     } catch (e) { setToast(`文档没有打开：${e.message}`); }
   }
 
+  // Documents from the picker or from other apps: files opened in place, and on Android
+  // copies of the ones 纸间 can't keep access to, which go into the library like in the browser.
+  async function openHandedOver({ paths, copies, errors }) {
+    if (errors.length) setToast(errors[0]);
+    if (copies.length) await importFiles(copies);
+    if (paths.length) await openPaths(paths);
+  }
+
   async function scanFolder(folder) {
     const ignored = new Set(pathList('leaf.ignored'));
     const files = (await desktop.listFolder(folder)).filter((file) => !ignored.has(file.path));
@@ -360,13 +372,15 @@ export function App() {
       writeStorage('leaf.update-checked', String(Date.now()));
       const update = await desktop.checkUpdate();
       if (!update) { if (!quiet) await desktop.tell(`纸间 ${status.version} 已经是最新版本。`); return; }
-      if (quiet) { setToast(`纸间 ${update.version} 可以更新了，在菜单「检查更新」里升级`); return; }
+      if (quiet) { setToast(`纸间 ${update.version} 可以更新了，${android ? '在右上角「…」里点' : '在菜单'}「检查更新」升级`); return; }
       const notes = update.notes ? `\n\n${update.notes.slice(0, 600)}` : '';
-      if (!await desktop.ask(`纸间 ${update.version} 可以更新了（现在是 ${status.version}）。现在下载并重启？${notes}`, { okLabel: '更新', cancelLabel: '稍后' })) return;
+      if (!await desktop.ask(`纸间 ${update.version} 可以更新了（现在是 ${status.version}）。现在下载并${android ? '安装' : '重启'}？${notes}`, { okLabel: '更新', cancelLabel: '稍后' })) return;
       await editor.flush();
       setToast('正在下载更新…');
       await desktop.installUpdate();
-    } catch (e) { if (!quiet) await desktop.tell(e.message, { kind: 'error' }); }
+      // Android asks in its own window; the desktop apps restart by themselves.
+      if (android) setToast('下好了，在系统弹出的窗口里点「安装」');
+    } catch (e) { if (!quiet) { setToast(''); await desktop.tell(e.message, { kind: 'error' }); } }
   }
 
   function installUpdatePackage() {
@@ -387,11 +401,11 @@ export function App() {
     async start() {
       for (const folder of pathList('leaf.folders')) await scanFolder(folder).catch(() => {});
       await refreshLibrary();
-      const opened = await desktop.takeOpenedFiles();
-      if (opened.length) await openPaths(opened);
+      await openHandedOver(await desktop.takeOpenedFiles());
       if (Date.now() - Number(readStorage('leaf.update-checked', '0')) > day) checkForUpdates({ quiet: true });
     },
-    async openQueued() { await openPaths(await desktop.takeOpenedFiles()); },
+    openHandedOver,
+    async openQueued() { await openHandedOver(await desktop.takeOpenedFiles()); },
     menu(id) {
       if (id === 'open') openPicker();
       else if (id === 'open-folder') addFolder();
@@ -602,7 +616,7 @@ export function App() {
       const [path, fragment] = href.split('#');
       const targetName = safeDecode(path.split('?')[0].split('/').pop());
       const target = documents.find((item) => item.name === targetName);
-      if (!target && desktop && record?.path && path) {
+      if (!target && desktop && !android && record?.path && path) {
         // A link to another file next to this one: open it from disk.
         openPaths([resolvePath(record.path, safeDecode(path.split('?')[0]))]);
         return;
@@ -717,9 +731,9 @@ export function App() {
           <div className="menu-divider" />
         </>}
         {desktop ? <>
-          <button role="menuitem" onClick={addFolder}><FolderPlus size={19} />添加文件夹…</button>
+          {!android && <button role="menuitem" onClick={addFolder}><FolderPlus size={19} />添加文件夹…</button>}
           <button role="menuitem" onClick={() => checkForUpdates()}><DownloadSimple size={19} />检查更新</button>
-          <button role="menuitem" onClick={installUpdatePackage}><DownloadSimple size={19} />用更新包升级…</button>
+          {!android && <button role="menuitem" onClick={installUpdatePackage}><DownloadSimple size={19} />用更新包升级…</button>}
         </> : <button role="menuitem" onClick={installApp}><DownloadSimple size={19} />安装到设备</button>}
         {record && record.id === activeId && <button role="menuitem" className="danger" onClick={() => deleteDocument(record.id)}><Trash size={19} />从书架移除</button>}
       </section>}
