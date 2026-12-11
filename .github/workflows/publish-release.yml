@@ -48,13 +48,21 @@ jobs:
         shell: bash
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           sha="$(git rev-parse HEAD)"
           commit_time="$(git show -s --format=%cI "$sha")"
           stamp="$(date -u -d "$commit_time" +%Y%m%d-%H%M%S)"
           web_version="$(node -p "require('./package.json').version")"
           # The apps count commits for the last part, so each snapshot is newer than the one before.
-          version="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')").$(git rev-list --count "$sha")"
+          major_minor="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")"
+          version="$major_minor.$(git rev-list --count "$sha")"
+          if [[ -n "$PR_NUMBER" ]]; then
+            # A preview is a pre-release of the next main build (merges are squashed, so that is
+            # main's count + 1), so the next official snapshot always counts as newer.
+            next="$(( $(git rev-list --count "origin/$BASE_REF") + 1 ))"
+            version="$major_minor.$next-pr.$PR_NUMBER.$(git rev-list --count "origin/$BASE_REF..$sha")"
+          fi
           if [[ -n "$PR_NUMBER" ]]; then
             tag="preview-pr-$PR_NUMBER"
             title="纸间 · Leaf 预览 #$PR_NUMBER · $version"
@@ -213,6 +221,8 @@ jobs:
           # The bundler checks each update signature against the public key in the config.
           if [[ "$signed" == true ]]; then config="$config,\"plugins\":{\"updater\":{\"pubkey\":\"$LEAF_UPDATER_PUBKEY\"}}"; fi
           config="$config}"
+          # The Rust cache keeps the target folder, so drop installers left by earlier builds.
+          rm -rf src-tauri/target/release/bundle src-tauri/target/*/release/bundle
           npx tauri build --ci --config "$config" $BUILD_ARGS
 
       - name: Upload the app
