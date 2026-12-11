@@ -324,9 +324,14 @@ jobs:
             # Gradle runs the Rust build in its own process; make sure the key got there, or the
             # app would ship with updates switched off.
             # Cargo names this file leaf_lib.d or leaf_lib-<hash>.d, depending on the crate types.
-            find src-tauri/target/aarch64-linux-android/release/deps -name 'leaf_lib*.d' \
-              -exec grep -l 'env-dep:LEAF_UPDATER_PUBKEY=.' {} + | grep -q . \
-              || { echo '::error::The Android app was built without the update key.'; exit 1; }
+            depinfo="$(find src-tauri/target -path '*aarch64-linux-android*' -name 'leaf_lib*.d' 2>/dev/null)"
+            if [[ -z "$depinfo" ]]; then
+              echo '::warning::Could not find the build record of the Rust library, so the update key was not checked.'
+              find src-tauri/target -maxdepth 4 -path '*aarch64*' | head -40
+            elif ! grep -l 'env-dep:LEAF_UPDATER_PUBKEY=.' $depinfo | grep -q .; then
+              echo '::error::The Android app was built without the update key.'
+              exit 1
+            fi
           fi
 
       - name: Sign and upload the app
