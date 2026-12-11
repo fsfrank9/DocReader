@@ -105,7 +105,7 @@ React、Vite、Cloudflare Workers Static Assets、IndexedDB、Markdown-it、KaTe
 
 - 标签采用 `snapshot-提交日期时间-短提交号`，固定指向本次构建的提交；日期时间使用 UTC。
 - 每个版本附带 `leaf-web-*.zip`、两个桌面版安装包、更新包 `leaf-update-*.zip`、在线更新用的 `latest.json`、`SHA256SUMS` 和 GitHub 自动提供的源码压缩包。网页压缩包可部署到静态网站服务的根目录。
-- 桌面版版本号为 `package.json` 的前两位加提交数，例如 `1.3.512`，保证每个快照都比上一个新。
+- 桌面版版本号为 `package.json` 的前两位加提交数，例如 `1.3.512`，保证每个快照都比上一个新。PR 预览包是下一个正式版的预发布版，例如 `1.3.513-pr.4.2`，所以合并后的正式版总能更新它。
 - 本仓库分支发起的 Pull Request 会把桌面版放进草稿版本 `preview-pr-编号` 供试用，关闭 Pull Request 后自动删除。
 - 构建产物直接上传到 Release，不使用 Actions 构件存储；只用 Actions 缓存加快 Rust 编译。公开仓库使用 GitHub 自带的运行器不计费。
 - 同一个提交重复运行会复用已有快照。也可以在 Actions 页面手动运行该工作流。
