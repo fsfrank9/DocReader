@@ -320,6 +320,12 @@ jobs:
           rm -rf src-tauri/gen/android/app/build/outputs
           npx tauri android build --ci --apk --target aarch64 \
             --config "{\"version\":\"$LEAF_VERSION\",\"bundle\":{\"android\":{\"versionCode\":$ANDROID_CODE}}}"
+          if [[ -n "$LEAF_UPDATER_PUBKEY" ]]; then
+            # Gradle runs the Rust build in its own process; make sure the key got there, or the
+            # app would ship with updates switched off.
+            built="$(ls -t src-tauri/target/aarch64-linux-android/release/deps/leaf_lib-*.d | head -1)"
+            grep -q 'env-dep:LEAF_UPDATER_PUBKEY=.' "$built" || { echo '::error::The Android app was built without the update key.'; exit 1; }
+          fi
 
       - name: Sign and upload the app
         shell: bash
