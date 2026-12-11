@@ -7,12 +7,18 @@
     "dev": "vite",
     "build": "cf build",
     "preview": "vite preview",
-    "deploy": "cf deploy --prebuilt"
+    "deploy": "cf deploy --prebuilt",
+    "build:desktop": "vite build --mode desktop",
+    "desktop": "tauri dev",
+    "desktop:build": "tauri build"
   },
   "dependencies": {
     "@mdit/plugin-katex": "1.2.1",
     "@mdit/plugin-tasklist": "1.3.1",
     "@phosphor-icons/react": "2.1.10",
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0",
+    "@tauri-apps/plugin-opener": "2.7.3",
     "dompurify": "3.4.18",
     "highlight.js": "11.12.0",
     "idb-keyval": "6.3.0",
@@ -29,6 +35,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.0-rc.3",
+    "@tauri-apps/cli": "2.13.0",
     "@vitejs/plugin-react": "6.3.0",
     "cf": "1.0.0-rc.2",
     "vite": "8.3.8",

@@ -7,7 +7,23 @@ import { pdfAssets } from "./build/pdf-assets.mjs";
 // Cloudflare's Build Output v1 places the client bundle here.
 const clientOutput = ".cloudflare/output/v1/workers/default/assets";
 
-export default defineConfig(({ command }) => ({
+// The desktop apps read files from disk, so the service worker registration is a no-op there.
+const noServiceWorker = () => ({
+  name: "leaf-no-service-worker",
+  resolveId: (id) => id === "virtual:pwa-register" ? "\0leaf-no-pwa" : null,
+  load: (id) => id === "\0leaf-no-pwa" ? "export function registerSW() {}" : null,
+});
+
+// `--mode desktop` builds the same app for the Windows and Mac apps (src-tauri), which load
+// it from disk: no Cloudflare worker and no service worker.
+export default defineConfig(({ command, mode }) => mode === "desktop" ? {
+  build: {
+    target: ["es2022", "safari16"],
+    outDir: "dist-desktop",
+    emptyOutDir: true,
+  },
+  plugins: [react(), pdfAssets(), noServiceWorker()],
+} : {
   build: {
     target: ["es2022", "safari16"],
     outDir: clientOutput,
@@ -55,4 +71,4 @@ export default defineConfig(({ command }) => ({
       },
     }),
   ],
-}));
+});

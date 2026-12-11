@@ -1,103 +1,310 @@
 name: Publish release snapshot
 
+# Every push to main publishes a snapshot with the web build and the Windows and Mac apps.
+# A pull request from this repository gets the same apps in a draft "preview-pr-N" release,
+# deleted when the pull request closes. Files go straight onto the release: this workflow stores
+# no workflow artifacts, so it uses none of the account's artifact storage.
+
 on:
   push:
     branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.sha }}
-  cancel-in-progress: false
+  group: release-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  GH_REPO: ${{ github.repository }}
 
 jobs:
-  publish:
-    if: github.ref == 'refs/heads/main'
+  prepare:
+    if: >-
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+      (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.snapshot.outputs.tag }}
+      version: ${{ steps.snapshot.outputs.version }}
+      build: ${{ steps.release.outputs.build }}
     steps:
       - name: Check out the exact update
         uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7.1.0
-        with:
-          node-version: '24'
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build the app
-        run: npm run build
-
-      - name: Package the version snapshot
+      - name: Describe the snapshot
         id: snapshot
         shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          commit_time="$(git show -s --format=%cI "$GITHUB_SHA")"
+          sha="$(git rev-parse HEAD)"
+          commit_time="$(git show -s --format=%cI "$sha")"
           stamp="$(date -u -d "$commit_time" +%Y%m%d-%H%M%S)"
-          short_sha="${GITHUB_SHA:0:8}"
-          tag="snapshot-$stamp-$short_sha"
-          version="$(node -p "require('./package.json').version")"
-          printf 'tag=%s\ntitle=纸间 · Leaf %s · %s\n' "$tag" "$version" "$stamp" >> "$GITHUB_OUTPUT"
-
-          mkdir -p release
-          (
-            cd .cloudflare/output/v1/workers/default/assets
-            zip -qr "$GITHUB_WORKSPACE/release/leaf-web-$tag.zip" .
-          )
-          (
-            cd release
-            sha256sum *.zip > SHA256SUMS
-          )
-
-          previous_tag="$(git describe --tags --match 'snapshot-*' --abbrev=0 "$GITHUB_SHA^" 2>/dev/null || true)"
-          revision="$GITHUB_SHA"
-          if [[ -n "$previous_tag" ]]; then
-            revision="$previous_tag..$GITHUB_SHA"
+          web_version="$(node -p "require('./package.json').version")"
+          # The apps count commits for the last part, so each snapshot is newer than the one before.
+          version="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')").$(git rev-list --count "$sha")"
+          if [[ -n "$PR_NUMBER" ]]; then
+            tag="preview-pr-$PR_NUMBER"
+            title="纸间 · Leaf 预览 #$PR_NUMBER · $version"
+          else
+            tag="snapshot-$stamp-${sha:0:8}"
+            title="纸间 · Leaf $web_version · $stamp"
           fi
+          printf 'sha=%s\ntag=%s\nversion=%s\ntitle=%s\n' "$sha" "$tag" "$version" "$title" >> "$GITHUB_OUTPUT"
+
+          previous_tag="$(git describe --tags --match 'snapshot-*' --abbrev=0 "$sha^" 2>/dev/null || true)"
+          revision="$sha"
+          if [[ -n "$previous_tag" ]]; then
+            revision="$previous_tag..$sha"
+          fi
+          mkdir -p release
+          git log "$revision" --format='- %s (%h)' > release/changes.md
           {
-            printf '## 纸间 · Leaf %s\n\n' "$version"
-            printf '[在线使用](https://docreader.fkonline.workers.dev/) · [对应提交](https://github.com/%s/commit/%s)\n\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf '## 纸间 · Leaf %s\n\n' "$web_version"
+            printf '[在线使用](https://docreader.fkonline.workers.dev/) · [对应提交](https://github.com/%s/commit/%s) · 桌面版 %s\n\n' "$GITHUB_REPOSITORY" "$sha" "$version"
             printf '### 本次更新\n\n'
-            git log "$revision" --format='- %s (%h)'
-            printf '\n### 版本快照\n\n'
+            cat release/changes.md
+            printf '\n### 下载\n\n'
+            printf -- '- `leaf-windows-x64-setup-*.exe`：Windows 版安装程序。\n'
+            printf -- '- `leaf-macos-universal-*.dmg`：Mac 版，Apple 芯片和 Intel 都能用。\n'
+            printf -- '- `leaf-update-*.zip`：更新包。不方便联网时，在纸间菜单里选「用更新包升级…」。\n'
             printf -- '- `leaf-web-*.zip`：已构建的网页文件，可部署到静态网站服务的根目录。\n'
             printf -- '- `Source code`：此版本的完整源码快照。\n'
-            printf -- '- `SHA256SUMS`：网页压缩包的校验值。\n'
+            printf -- '- `SHA256SUMS`：以上文件的校验值。\n'
+            printf '\n### 第一次打开桌面版\n\n'
+            printf -- '- Windows：如果出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。\n'
+            printf -- '- Mac：如果提示无法验证开发者，到「系统设置」→「隐私与安全性」底部点「仍要打开」。\n'
           } > release/notes.md
 
-      - name: Publish the GitHub Release
+      - name: Start the draft release
+        id: release
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.snapshot.outputs.tag }}
           RELEASE_TITLE: ${{ steps.snapshot.outputs.title }}
-        shell: bash
+          RELEASE_SHA: ${{ steps.snapshot.outputs.sha }}
         run: |
           draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
           if [[ "$draft" == 'false' ]]; then
             printf 'Snapshot already published: %s\n' "$RELEASE_TAG"
+            echo 'build=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
-          if [[ "$draft" != 'true' ]]; then
-            gh release create "$RELEASE_TAG" \
-              --target "$GITHUB_SHA" \
-              --title "$RELEASE_TITLE" \
-              --notes-file release/notes.md \
-              --draft
+          if [[ "$draft" == 'true' ]]; then
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes-file release/notes.md --target "$RELEASE_SHA"
+          else
+            gh release create "$RELEASE_TAG" --draft --target "$RELEASE_SHA" \
+              --title "$RELEASE_TITLE" --notes-file release/notes.md
           fi
-          gh release upload "$RELEASE_TAG" release/*.zip release/SHA256SUMS --clobber
+          # Carries the change list to the last job without using workflow artifacts; removed there.
+          gh release upload "$RELEASE_TAG" release/changes.md --clobber
+          echo 'build=true' >> "$GITHUB_OUTPUT"
 
+  web:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build the web app
+        run: npm run build
+
+      - name: Upload the web files
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          mkdir -p release
+          (cd .cloudflare/output/v1/workers/default/assets && zip -qr "$GITHUB_WORKSPACE/release/leaf-web-$RELEASE_TAG.zip" .)
+          gh release upload "$RELEASE_TAG" release/*.zip --clobber
+
+  desktop:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            build: --bundles nsis
+          - os: macos-latest
+            name: macos
+            build: --target universal-apple-darwin --bundles app,dmg
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    env:
+      # Updates are signed with a key pair made from this secret, and the apps carry the
+      # matching public key. Without it the apps still build, with updates switched off.
+      LEAF_UPDATER_SECRET: ${{ secrets.LEAF_UPDATER_SECRET }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Add both Mac processors to Rust
+        if: matrix.name == 'macos'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      # Caches have their own 10 GB per repository and don't count toward artifact storage.
+      - name: Reuse the Rust build cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: rust-${{ matrix.name }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: rust-${{ matrix.name }}-
+
+      - run: npm ci
+
+      - name: Build the app
+        shell: bash
+        env:
+          LEAF_VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_ARGS: ${{ matrix.build }}
+        run: |
+          signed=false
+          if [[ -n "$LEAF_UPDATER_SECRET" ]]; then
+            # The keys only live in this step's environment; nothing prints or saves them.
+            TAURI_SIGNING_PRIVATE_KEY="$(node scripts/updater-key.mjs private)"
+            echo "::add-mask::$TAURI_SIGNING_PRIVATE_KEY"
+            LEAF_UPDATER_PUBKEY="$(node scripts/updater-key.mjs public)"
+            export TAURI_SIGNING_PRIVATE_KEY LEAF_UPDATER_PUBKEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
+            signed=true
+          else
+            echo '::warning::LEAF_UPDATER_SECRET is not set, so this build has updates switched off. See README.'
+          fi
+          unset LEAF_UPDATER_SECRET
+          config="{\"version\":\"$LEAF_VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$signed}"
+          # The bundler checks each update signature against the public key in the config.
+          if [[ "$signed" == true ]]; then config="$config,\"plugins\":{\"updater\":{\"pubkey\":\"$LEAF_UPDATER_PUBKEY\"}}"; fi
+          config="$config}"
+          npx tauri build --ci --config "$config" $BUILD_ARGS
+
+      - name: Upload the app
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          PLATFORM: ${{ matrix.name }}
+        run: |
+          mkdir -p release
+          shopt -s nullglob
+          if [[ "$PLATFORM" == 'windows' ]]; then
+            for file in src-tauri/target/release/bundle/nsis/*-setup.exe; do
+              cp "$file" "release/leaf-windows-x64-setup-$RELEASE_TAG.exe"
+              if [[ -f "$file.sig" ]]; then cp "$file.sig" "release/leaf-windows-x64-setup-$RELEASE_TAG.exe.sig"; fi
+            done
+          else
+            bundle=src-tauri/target/universal-apple-darwin/release/bundle
+            for file in "$bundle"/dmg/*.dmg; do cp "$file" "release/leaf-macos-universal-$RELEASE_TAG.dmg"; done
+            for file in "$bundle"/macos/*.app.tar.gz; do
+              cp "$file" "release/leaf-macos-universal-$RELEASE_TAG.app.tar.gz"
+              if [[ -f "$file.sig" ]]; then cp "$file.sig" "release/leaf-macos-universal-$RELEASE_TAG.app.tar.gz.sig"; fi
+            done
+          fi
+          ls -la release
+          files=(release/*)
+          if (( ${#files[@]} == 0 )); then echo '::error::The build made no installer.'; exit 1; fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+
+  finish:
+    needs: [prepare, web, desktop]
+    if: >-
+      always() && needs.prepare.outputs.build == 'true' && needs.desktop.result == 'success' &&
+      (needs.web.result == 'success' || needs.web.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Add the update information and the update package
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          LEAF_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir release && cd release
+          gh release download "$RELEASE_TAG" --pattern 'leaf-*' --pattern 'changes.md'
+          windows="leaf-windows-x64-setup-$RELEASE_TAG.exe"
+          mac="leaf-macos-universal-$RELEASE_TAG.app.tar.gz"
+          if [[ -f "$windows.sig" && -f "$mac.sig" ]]; then
+            # latest.json is what the apps read when they check for updates online.
+            base="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+            jq -n --arg version "$LEAF_VERSION" --rawfile notes changes.md \
+              --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --arg winUrl "$base/$windows" --rawfile winSig "$windows.sig" \
+              --arg macUrl "$base/$mac" --rawfile macSig "$mac.sig" \
+              '{version: $version, notes: $notes, pub_date: $date, platforms: {
+                 "windows-x86_64": {url: $winUrl, signature: $winSig},
+                 "darwin-x86_64": {url: $macUrl, signature: $macSig},
+                 "darwin-aarch64": {url: $macUrl, signature: $macSig}}}' > latest.json
+            # The update package carries the same information and the signed installers, for offline updates.
+            zip -q "leaf-update-$RELEASE_TAG.zip" latest.json "$windows" "$mac"
+            gh release upload "$RELEASE_TAG" latest.json "leaf-update-$RELEASE_TAG.zip" --clobber
+          else
+            echo '::warning::The apps were not signed for updates, so this snapshot has no latest.json or update package.'
+          fi
+          shopt -s nullglob
+          sha256sum leaf-*.zip leaf-*.exe leaf-*.dmg leaf-*.tar.gz > SHA256SUMS
+          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
+          gh release delete-asset "$RELEASE_TAG" changes.md --yes
+
+      - name: Publish the GitHub Release
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
           latest=false
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]; then
             latest=true
           fi
           gh release edit "$RELEASE_TAG" --draft=false --latest="$latest"
           printf 'Published https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  remove-preview:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the preview release
+        env:
+          RELEASE_TAG: preview-pr-${{ github.event.pull_request.number }}
+        run: |
+          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null)" == 'true' ]]; then
+            gh release delete "$RELEASE_TAG" --yes
+          fi

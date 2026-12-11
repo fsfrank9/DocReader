@@ -2,10 +2,11 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   ArrowDown, ArrowUp, ArrowsIn, ArrowsOut, BookOpen, Check, Code,
   DotsThree, DownloadSimple, FileText, ListBullets, MagnifyingGlass,
-  FilePdf, FilePlus, PencilSimple, Plus, SidebarSimple, TextAa, Trash, X,
+  FilePdf, FilePlus, FolderPlus, PencilSimple, Plus, SidebarSimple, TextAa, Trash, X,
 } from '@phosphor-icons/react';
 import { parseDocument, SUPPORTED_EXTENSIONS } from './lib/parse.js';
-import { ensureSamples, listDocuments, getDocument, saveDocument, removeDocument, updateDocumentMetadata, createTextDocument } from './lib/storage.js';
+import { ensureSamples, listDocuments, getDocument, getStoredDocument, saveDocument, removeDocument, updateDocumentMetadata, createTextDocument, addFileDocuments } from './lib/storage.js';
+import { desktop, fileName, resolvePath } from './lib/desktop.js';
 import { applySearch } from './lib/search.js';
 import { decodeText, ENCODING_OPTIONS } from './lib/encoding.js';
 import { useDocumentEditor } from './lib/useDocumentEditor.js';
@@ -35,6 +36,9 @@ const scrollRatio = (el) => {
   return range > 0 ? clampProgress(el.scrollTop / range) : 0;
 };
 const safeDecode = (value) => { try { return decodeURIComponent(value); } catch { return value; } };
+const isSupported = (path) => SUPPORTED_EXTENSIONS.includes(`.${path.split('.').pop().toLowerCase()}`);
+const pathList = (key) => { const value = readJson(key, []); return Array.isArray(value) ? value : []; };
+const day = 24 * 60 * 60 * 1000;
 
 function IconButton({ label, children, active, className = '', ...props }) {
   return <button type="button" className={`icon-button ${active ? 'is-active' : ''} ${className}`} title={label} aria-label={label} {...props}>{children}</button>;
@@ -80,8 +84,19 @@ export function App() {
   const restoring = useRef(false);
   const pendingAnchor = useRef(null);
   const removing = useRef(new Set());
+  const dialogOpen = useRef(false);
+  const desktopActions = useRef({});
   const refreshLibrary = useCallback(async () => setDocuments(await listDocuments()), []);
-  const openPicker = useCallback(() => picker.current?.click(), []);
+  // One system dialog at a time, even when the menu shortcut and the page both catch Ctrl / ⌘ O.
+  const withDialog = useCallback(async (action) => {
+    if (dialogOpen.current) return;
+    dialogOpen.current = true;
+    try { await action(); } finally { dialogOpen.current = false; }
+  }, []);
+  const openPicker = useCallback(() => {
+    if (!desktop) { picker.current?.click(); return; }
+    withDialog(async () => desktopActions.current.openPaths(await desktop.pickDocuments()));
+  }, [withDialog]);
   const editor = useDocumentEditor({ onSaved: refreshLibrary });
   const editing = Boolean(editor.draft);
   const isPdf = record?.id === activeId && /\.pdf$/i.test(record?.name || '');
@@ -99,11 +114,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    ensureSamples().then(listDocuments).then((items) => {
+    ensureSamples().then(listDocuments).then(async (items) => {
       setDocuments(items);
       const last = readStorage('leaf.active');
       setActiveId(items.find((item) => item.id === last)?.id || items[0]?.id || null);
       setReady(true);
+      if (desktop) await desktopActions.current.start();
     }).catch((e) => { setError(e.message); setReady(true); });
     const install = (event) => { event.preventDefault(); setInstallPrompt(event); };
     const offline = () => setOfflineReady(true);
@@ -241,6 +257,36 @@ export function App() {
     return () => window.removeEventListener('keydown', keyboard);
   }, [openPicker, activeId, parsed, editing, isPdf, editor.flush, newDocumentOpen, panel, drawer, searchOpen, focus]);
 
+  useEffect(() => {
+    if (!desktop) return;
+    const stops = [
+      desktop.listen('open-files', () => desktopActions.current.openQueued()),
+      desktop.listen('menu', (id) => desktopActions.current.menu(id)),
+      desktop.onDragDrop((event) => {
+        if (event.type === 'enter' || event.type === 'over') setDragging(true);
+        else setDragging(false);
+        if (event.type === 'drop') desktopActions.current.openPaths(event.paths);
+      }),
+    ];
+    // Web links in documents open in the browser, not inside the app window.
+    const openLink = (event) => {
+      const link = event.target.closest?.('a[href]');
+      if (!link || !/^(https?|mailto):/i.test(link.getAttribute('href'))) return;
+      event.preventDefault();
+      desktop.openExternal(link.href).catch(() => {});
+    };
+    const focused = () => { refreshLibrary(); desktopActions.current.watch().catch(() => {}); };
+    const timer = setInterval(() => desktopActions.current.watch().catch(() => {}), 4000);
+    document.addEventListener('click', openLink, true);
+    window.addEventListener('focus', focused);
+    return () => {
+      stops.forEach((stop) => stop());
+      clearInterval(timer);
+      document.removeEventListener('click', openLink, true);
+      window.removeEventListener('focus', focused);
+    };
+  }, [refreshLibrary]);
+
   async function importFiles(fileList) {
     const files = Array.from(fileList || []);
     // Clear the picker now so choosing the same file again still triggers a change.
@@ -264,6 +310,107 @@ export function App() {
     } catch (e) { setToast(`文档未能保存：${e.message}`); }
   }
 
+  // Desktop apps: documents are files on disk, opened in place.
+  async function openPaths(paths, { quiet = false } = {}) {
+    const readable = paths.filter(isSupported);
+    if (!readable.length) { if (paths.length && !quiet) setToast('纸间打不开这种文件。'); return; }
+    try {
+      const files = [];
+      for (const path of readable) {
+        try { files.push(await desktop.stat(path)); } catch (e) { setToast(e.message); }
+      }
+      if (!files.length) return;
+      const ids = await addFileDocuments(files);
+      await refreshLibrary(); setDrawer(null);
+      if (ids[0] === activeId) {
+        // Already open: read it again in case it changed.
+        const doc = await getDocument(ids[0]);
+        setRecord((current) => current?.id === doc?.id ? doc : current);
+      } else await chooseDocument(ids[0]);
+      if (ids.length > 1) setToast(`${ids.length} 份文档已放进书架`);
+    } catch (e) { setToast(`文档没有打开：${e.message}`); }
+  }
+
+  async function scanFolder(folder) {
+    const ignored = new Set(pathList('leaf.ignored'));
+    const files = (await desktop.listFolder(folder)).filter((file) => !ignored.has(file.path));
+    await addFileDocuments(files, { opened: false });
+    return files.length;
+  }
+
+  function addFolder() {
+    setPanel(null);
+    withDialog(async () => {
+      const folder = await desktop.pickFolder();
+      if (!folder) return;
+      try {
+        writeStorage('leaf.folders', JSON.stringify([...new Set([...pathList('leaf.folders'), folder])]));
+        const count = await scanFolder(folder);
+        await refreshLibrary(); showLibrary();
+        setToast(count ? `「${fileName(folder)}」里的 ${count} 份文档已放进书架` : `「${fileName(folder)}」里没有纸间能打开的文档`);
+      } catch (e) { setToast(`文件夹没有加入：${e.message}`); }
+    });
+  }
+
+  async function checkForUpdates({ quiet = false } = {}) {
+    setPanel(null);
+    try {
+      const status = await desktop.updateStatus();
+      if (!status.enabled) { if (!quiet) await desktop.tell(`纸间 ${status.version}\n\n这个版本没有开启自动更新，新版本请到 GitHub Releases 下载。`); return; }
+      writeStorage('leaf.update-checked', String(Date.now()));
+      const update = await desktop.checkUpdate();
+      if (!update) { if (!quiet) await desktop.tell(`纸间 ${status.version} 已经是最新版本。`); return; }
+      if (quiet) { setToast(`纸间 ${update.version} 可以更新了，在菜单「检查更新」里升级`); return; }
+      const notes = update.notes ? `\n\n${update.notes.slice(0, 600)}` : '';
+      if (!await desktop.ask(`纸间 ${update.version} 可以更新了（现在是 ${status.version}）。现在下载并重启？${notes}`, { okLabel: '更新', cancelLabel: '稍后' })) return;
+      await editor.flush();
+      setToast('正在下载更新…');
+      await desktop.installUpdate();
+    } catch (e) { if (!quiet) await desktop.tell(e.message, { kind: 'error' }); }
+  }
+
+  function installUpdatePackage() {
+    setPanel(null);
+    withDialog(async () => {
+      const path = await desktop.pickUpdatePackage();
+      if (!path) return;
+      try {
+        await editor.flush();
+        setToast('正在检查更新包…');
+        await desktop.installUpdatePackage(path);
+      } catch (e) { setToast(''); await desktop.tell(e.message, { kind: 'error' }); }
+    });
+  }
+
+  desktopActions.current = {
+    openPaths,
+    async start() {
+      for (const folder of pathList('leaf.folders')) await scanFolder(folder).catch(() => {});
+      await refreshLibrary();
+      const opened = await desktop.takeOpenedFiles();
+      if (opened.length) await openPaths(opened);
+      if (Date.now() - Number(readStorage('leaf.update-checked', '0')) > day) checkForUpdates({ quiet: true });
+    },
+    async openQueued() { await openPaths(await desktop.takeOpenedFiles()); },
+    menu(id) {
+      if (id === 'open') openPicker();
+      else if (id === 'open-folder') addFolder();
+      else if (id === 'check-update') checkForUpdates();
+      else if (id === 'update-package') installUpdatePackage();
+    },
+    async watch() {
+      // Pick up changes made to the open file by other programs.
+      const item = documents.find((doc) => doc.id === activeId);
+      if (!item?.path || editing || document.hidden) return;
+      const file = await desktop.stat(item.path).catch(() => null);
+      if (!file || (file.modified === item.modified && file.size === item.size)) return;
+      await updateDocumentMetadata(item.id, { size: file.size, modified: file.modified });
+      const doc = await getDocument(item.id);
+      await refreshLibrary();
+      setRecord((current) => current?.id === doc?.id ? doc : current);
+    },
+  };
+
   async function chooseDocument(id) {
     if (id === activeId) { setDrawer(null); return; }
     try { await editor.flush(); } catch (e) { setToast(`修改未能保存：${e.message}`); return; }
@@ -284,8 +431,9 @@ export function App() {
         editor.end();
       }
       if (id === activeId) clearTimeout(scrollTimer.current);
-      const removed = await getDocument(id);
+      const removed = await getStoredDocument(id);
       if (!removed) return;
+      if (removed.path) writeStorage('leaf.ignored', JSON.stringify([...new Set([...pathList('leaf.ignored'), removed.path])]));
       const previousProgress = readStorage(`leaf.progress.${id}`);
       const previousPdfPosition = readStorage(`leaf.pdf.${id}`);
       await removeDocument(id);
@@ -303,6 +451,7 @@ export function App() {
     if (!lastRemoved?.record) return;
     try {
       await saveDocument(lastRemoved.record);
+      if (lastRemoved.record.path) writeStorage('leaf.ignored', JSON.stringify(pathList('leaf.ignored').filter((path) => path !== lastRemoved.record.path)));
       if (lastRemoved.progress !== null) writeStorage(`leaf.progress.${lastRemoved.record.id}`, lastRemoved.progress);
       if (lastRemoved.pdfPosition !== null) writeStorage(`leaf.pdf.${lastRemoved.record.id}`, lastRemoved.pdfPosition);
       if (lastRemoved.wasActive) await chooseDocument(lastRemoved.record.id);
@@ -315,6 +464,17 @@ export function App() {
     let download;
     try { download = await editor.flush() || record; }
     catch (e) { setToast(`修改未能保存：${e.message}`); return; }
+    if (desktop) {
+      setPanel(null);
+      withDialog(async () => {
+        const copyName = download.name.replace(/(\.[^.]+)?$/, ' 副本$1');
+        const target = await desktop.chooseSaveLocation(download.path ? resolvePath(download.path, copyName) : copyName);
+        if (!target) return;
+        try { await desktop.write(target, download.blob ?? await getDocument(download.id).then((doc) => doc.blob)); setToast(`已另存为「${fileName(target)}」`); }
+        catch (e) { setToast(`没有存好：${e.message}`); }
+      });
+      return;
+    }
     const url = URL.createObjectURL(download.blob);
     const link = document.createElement('a');
     link.href = url; link.download = download.name; link.click();
@@ -348,11 +508,29 @@ export function App() {
 
   async function createDocument({ name, format, content = '' }) {
     await editor.flush();
+    if (desktop) {
+      // In the apps a new document is a real file: ask where to keep it, next to the open one by default.
+      const near = record?.path ? resolvePath(record.path, name) : name;
+      let target;
+      await withDialog(async () => { target = await desktop.chooseSaveLocation(near); });
+      if (!target) { setNewDocumentOpen(false); return; }
+      if (!isSupported(target)) target = `${target}.${format}`;
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const file = await desktop.write(target, blob);
+      const [id] = await addFileDocuments([file]);
+      const created = await getDocument(id);
+      setActiveId(id); setRecord(created); setSource(false); setSearchOpen(false);
+      setDrawer(null); setPanel(null); setNewDocumentOpen(false); setLibraryQuery('');
+      editor.begin(created, content, format);
+      await refreshLibrary();
+      return created;
+    }
     const created = await createTextDocument({ name, format, content });
     setActiveId(created.id); setRecord(created); setSource(false); setSearchOpen(false);
     setDrawer(null); setPanel(null); setNewDocumentOpen(false); setLibraryQuery('');
     editor.begin(created, content, format);
     await refreshLibrary();
+    return created;
   }
 
   async function beginEditing() {
@@ -360,8 +538,7 @@ export function App() {
     setPanel(null); setSearchOpen(false); setSource(false); setDrawer(null);
     try {
       if (copyOnly && parsed) {
-        await createDocument({ name: `${withoutExtension(record.name)}.txt`, format: 'txt', content: parsed.text });
-        setToast('已创建可编辑的 TXT 副本');
+        if (await createDocument({ name: `${withoutExtension(record.name)}.txt`, format: 'txt', content: parsed.text })) setToast('已创建可编辑的 TXT 副本');
       } else {
         const text = parsed?.text ?? (await decodeText(record.blob, record.encoding)).text;
         editor.begin(record, text, parsed?.format || record.format);
@@ -408,6 +585,7 @@ export function App() {
     const link = event.target.closest('a');
     if (!link) return;
     const href = link.getAttribute('href');
+    if (desktop && href && /^(https?|mailto):/i.test(href)) return; // opened in the browser by the app
     if (href === null) return;
     if (!href.trim()) { event.preventDefault(); return; }
     if (href.startsWith('#')) {
@@ -424,6 +602,11 @@ export function App() {
       const [path, fragment] = href.split('#');
       const targetName = safeDecode(path.split('?')[0].split('/').pop());
       const target = documents.find((item) => item.name === targetName);
+      if (!target && desktop && record?.path && path) {
+        // A link to another file next to this one: open it from disk.
+        openPaths([resolvePath(record.path, safeDecode(path.split('?')[0]))]);
+        return;
+      }
       if (target) {
         if (fragment) {
           const decoded = safeDecode(fragment);
@@ -449,6 +632,7 @@ export function App() {
 
   async function installApp() {
     setPanel(null);
+    if (desktop) { checkForUpdates(); return; }
     if (installPrompt) { await installPrompt.prompt(); setInstallPrompt(null); }
     else setPanel('install');
   }
@@ -485,7 +669,7 @@ export function App() {
       onHome={() => { setFocus(false); setDrawer(null); }} onClose={() => setDrawer(null)}
       onCollapse={() => setSidebarCollapsed(true)} onOpen={openPicker} onNew={openNewDocument}
       onChoose={chooseDocument} onRemove={deleteDocument} onQueryChange={setLibraryQuery}
-      onPreferenceChange={setPreference} onInstall={installApp}
+      onPreferenceChange={setPreference} onInstall={installApp} installLabel={desktop ? '检查更新' : undefined}
     />
 
     <main className="workspace">
@@ -526,13 +710,17 @@ export function App() {
         <button role="menuitem" onClick={openNewDocument}><FilePlus size={19} />新建文档</button>
         {record && record.id === activeId && <>
           {!editing && !isPdf && <button role="menuitem" onClick={() => { setSource((value) => !value); setPanel(null); }}><Code size={19} />{source ? '阅读视图' : copyOnly ? '查看提取的文本' : '查看原文'}</button>}
-          <button role="menuitem" onClick={downloadDocument}><DownloadSimple size={19} />下载文档</button>
+          <button role="menuitem" onClick={downloadDocument}><DownloadSimple size={19} />{desktop ? '另存为…' : '下载文档'}</button>
           <div className="menu-divider" />
           {!editing && !isPdf && !copyOnly && <label className="encoding-control">文本编码<select value={record.encoding || 'auto'} onChange={(event) => changeEncoding(event.target.value)}>{ENCODING_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></label>}
           <div className="document-details"><span>{format} · {fileSize(record.size || record.blob.size)}</span><span>{isPdf ? '' : editing ? 'UTF-8' : parsed?.encoding && parsed.encoding !== 'binary' ? parsed.encoding.toUpperCase() : ''}</span></div>
           <div className="menu-divider" />
         </>}
-        <button role="menuitem" onClick={installApp}><DownloadSimple size={19} />安装到设备</button>
+        {desktop ? <>
+          <button role="menuitem" onClick={addFolder}><FolderPlus size={19} />添加文件夹…</button>
+          <button role="menuitem" onClick={() => checkForUpdates()}><DownloadSimple size={19} />检查更新</button>
+          <button role="menuitem" onClick={installUpdatePackage}><DownloadSimple size={19} />用更新包升级…</button>
+        </> : <button role="menuitem" onClick={installApp}><DownloadSimple size={19} />安装到设备</button>}
         {record && record.id === activeId && <button role="menuitem" className="danger" onClick={() => deleteDocument(record.id)}><Trash size={19} />从书架移除</button>}
       </section>}
 

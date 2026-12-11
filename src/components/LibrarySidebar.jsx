@@ -10,7 +10,7 @@ function SidebarButton({ label, active, children, className = '', ...props }) {
 export function LibrarySidebar({
   filtered, activeId, ready, libraryQuery, drawerOpen, offlineReady, prefs,
   onHome, onClose, onCollapse, onOpen, onNew, onChoose, onRemove,
-  onQueryChange, onPreferenceChange, onInstall,
+  onQueryChange, onPreferenceChange, onInstall, installLabel = '安装纸间',
 }) {
   return <aside id="document-library" className={`library ${drawerOpen ? 'drawer-open' : ''}`} aria-label="文档书架">
     <div className="brand-row">
@@ -43,7 +43,7 @@ export function LibrarySidebar({
           <SidebarButton label="纸色主题" active={prefs.theme === 'paper'} aria-pressed={prefs.theme === 'paper'} onClick={() => onPreferenceChange('theme', 'paper')}><BookOpen size={19} weight="light" /></SidebarButton>
           <SidebarButton label="深色主题" active={prefs.theme === 'dark'} aria-pressed={prefs.theme === 'dark'} onClick={() => onPreferenceChange('theme', 'dark')}><Moon size={19} weight="light" /></SidebarButton>
         </div>
-        <SidebarButton label="安装纸间" onClick={onInstall}><DownloadSimple size={19} weight="light" /></SidebarButton>
+        <SidebarButton label={installLabel} onClick={onInstall}><DownloadSimple size={19} weight="light" /></SidebarButton>
       </div>
     </div>
   </aside>;
