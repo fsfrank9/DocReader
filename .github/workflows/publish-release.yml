@@ -1,6 +1,6 @@
 name: Publish release snapshot
 
-# Every push to main publishes a snapshot with the web build and the Windows and Mac apps.
+# Every push to main publishes a snapshot with the web build and the Windows, Mac and Android apps.
 # A pull request from this repository gets the same apps in a draft "preview-pr-N" release,
 # deleted when the pull request closes. Files go straight onto the release: this workflow stores
 # no workflow artifacts, so it uses none of the account's artifact storage.
@@ -34,6 +34,7 @@ jobs:
     outputs:
       tag: ${{ steps.snapshot.outputs.tag }}
       version: ${{ steps.snapshot.outputs.version }}
+      android-code: ${{ steps.snapshot.outputs.android-code }}
       build: ${{ steps.release.outputs.build }}
     steps:
       - name: Check out the exact update
@@ -57,11 +58,16 @@ jobs:
           # The apps count commits for the last part, so each snapshot is newer than the one before.
           major_minor="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")"
           version="$major_minor.$(git rev-list --count "$sha")"
+          # Android compares versions by a single number: the commit count with two more digits,
+          # 99 for main and the preview's own commit count for a preview, so main stays newest.
+          android_code="$(( $(git rev-list --count "$sha") * 100 + 99 ))"
           if [[ -n "$PR_NUMBER" ]]; then
             # A preview is a pre-release of the next main build (merges are squashed, so that is
             # main's count + 1), so the next official snapshot always counts as newer.
             next="$(( $(git rev-list --count "origin/$BASE_REF") + 1 ))"
-            version="$major_minor.$next-pr.$PR_NUMBER.$(git rev-list --count "origin/$BASE_REF..$sha")"
+            ahead="$(git rev-list --count "origin/$BASE_REF..$sha")"
+            version="$major_minor.$next-pr.$PR_NUMBER.$ahead"
+            android_code="$(( next * 100 + (ahead < 98 ? ahead : 98) ))"
           fi
           if [[ -n "$PR_NUMBER" ]]; then
             tag="preview-pr-$PR_NUMBER"
@@ -70,7 +76,7 @@ jobs:
             tag="snapshot-$stamp-${sha:0:8}"
             title="纸间 · Leaf $web_version · $stamp"
           fi
-          printf 'sha=%s\ntag=%s\nversion=%s\ntitle=%s\n' "$sha" "$tag" "$version" "$title" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\ntag=%s\nversion=%s\nandroid-code=%s\ntitle=%s\n' "$sha" "$tag" "$version" "$android_code" "$title" >> "$GITHUB_OUTPUT"
 
           previous_tag="$(git describe --tags --match 'snapshot-*' --abbrev=0 "$sha^" 2>/dev/null || true)"
           revision="$sha"
@@ -87,6 +93,7 @@ jobs:
             printf '\n### 下载\n\n'
             printf -- '- `leaf-windows-x64-setup-*.exe`：Windows 版安装程序。\n'
             printf -- '- `leaf-macos-universal-*.dmg`：Mac 版，Apple 芯片和 Intel 都能用。\n'
+            printf -- '- `leaf-android-arm64-*.apk`：安卓版，Android 7 及以上的手机和平板。下载后点开安装，以后在纸间里就能检查更新；新版本也可以直接下载这个文件点开覆盖安装。\n'
             printf -- '- `leaf-update-*.zip`：更新包。不方便联网时，在纸间菜单里选「用更新包升级…」。\n'
             printf -- '- `leaf-web-*.zip`：已构建的网页文件，可部署到静态网站服务的根目录。\n'
             printf -- '- `Source code`：此版本的完整源码快照。\n'
@@ -94,6 +101,7 @@ jobs:
             printf '\n### 第一次打开桌面版\n\n'
             printf -- '- Windows：如果出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。\n'
             printf -- '- Mac：如果提示无法验证开发者，到「系统设置」→「隐私与安全性」底部点「仍要打开」。\n'
+            printf -- '- 安卓：点开 APK 时如果提示不允许安装，按提示允许浏览器或文件管理器「安装未知应用」。在纸间里第一次更新时，也要允许纸间安装应用一次。\n'
           } > release/notes.md
 
       - name: Start the draft release
@@ -251,10 +259,112 @@ jobs:
           if (( ${#files[@]} == 0 )); then echo '::error::The build made no installer.'; exit 1; fi
           gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
 
+  android:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # The same secret as the desktop apps: the Android signing key is made from it, so every
+      # version carries the same key and installs over the one before.
+      LEAF_UPDATER_SECRET: ${{ secrets.LEAF_UPDATER_SECRET }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Add Android to Rust
+        run: rustup target add aarch64-linux-android
+
+      - name: Reuse the Rust and Gradle build caches
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            src-tauri/target
+          key: rust-android-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/gen/android/**/*.kts') }}
+          restore-keys: rust-android-
+
+      - run: npm ci
+
+      - name: Build the app
+        shell: bash
+        env:
+          LEAF_VERSION: ${{ needs.prepare.outputs.version }}
+          ANDROID_CODE: ${{ needs.prepare.outputs.android-code }}
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          if [[ -n "$LEAF_UPDATER_SECRET" ]]; then
+            LEAF_UPDATER_PUBKEY="$(node scripts/updater-key.mjs public)"
+            export LEAF_UPDATER_PUBKEY
+          else
+            echo '::warning::LEAF_UPDATER_SECRET is not set, so this Android build has updates switched off. See README.'
+          fi
+          unset LEAF_UPDATER_SECRET
+          rm -rf src-tauri/gen/android/app/build/outputs
+          npx tauri android build --ci --apk --target aarch64 \
+            --config "{\"version\":\"$LEAF_VERSION\",\"bundle\":{\"android\":{\"versionCode\":$ANDROID_CODE}}}"
+
+      - name: Sign and upload the app
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          shopt -s nullglob globstar
+          apks=(src-tauri/gen/android/app/build/outputs/apk/**/*release*.apk)
+          if (( ${#apks[@]} != 1 )); then echo "::error::Expected one APK, found ${#apks[@]}."; exit 1; fi
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          key="$RUNNER_TEMP/leaf-key"
+          secret="$LEAF_UPDATER_SECRET"
+          unset LEAF_UPDATER_SECRET
+          if [[ -z "$secret" ]]; then
+            # Without the secret the app is signed with a one-off key: it installs, but later
+            # builds can't update it in place.
+            secret="$(openssl rand -hex 32)"
+            signed=false
+          else
+            signed=true
+          fi
+          LEAF_UPDATER_SECRET="$secret" node scripts/android-key.mjs "$key"
+          mkdir -p release
+          apk="release/leaf-android-arm64-$RELEASE_TAG.apk"
+          "$tools/zipalign" -f -p 4 "${apks[0]}" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --key "$key/leaf.pk8" --cert "$key/leaf.x509.der" --v4-signing-enabled false \
+            --out "$apk" "$RUNNER_TEMP/aligned.apk"
+          rm -rf "$key" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --print-certs "$apk"
+          if [[ "$signed" == true ]]; then
+            # The update signature every platform has in latest.json, made the way the desktop job does.
+            TAURI_SIGNING_PRIVATE_KEY="$(LEAF_UPDATER_SECRET="$secret" node scripts/updater-key.mjs private)"
+            echo "::add-mask::$TAURI_SIGNING_PRIVATE_KEY"
+            export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
+            npx tauri signer sign "$apk"
+          fi
+          unset secret
+          ls -la release
+          gh release upload "$RELEASE_TAG" release/* --clobber
+
   finish:
-    needs: [prepare, web, desktop]
+    needs: [prepare, web, desktop, android]
     if: >-
       always() && needs.prepare.outputs.build == 'true' && needs.desktop.result == 'success' &&
+      needs.android.result == 'success' &&
       (needs.web.result == 'success' || needs.web.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
@@ -265,22 +375,28 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           LEAF_VERSION: ${{ needs.prepare.outputs.version }}
+          ANDROID_CODE: ${{ needs.prepare.outputs.android-code }}
         run: |
           mkdir release && cd release
           gh release download "$RELEASE_TAG" --pattern 'leaf-*' --pattern 'changes.md'
           windows="leaf-windows-x64-setup-$RELEASE_TAG.exe"
           mac="leaf-macos-universal-$RELEASE_TAG.app.tar.gz"
-          if [[ -f "$windows.sig" && -f "$mac.sig" ]]; then
+          android="leaf-android-arm64-$RELEASE_TAG.apk"
+          if [[ -f "$windows.sig" && -f "$mac.sig" && -f "$android.sig" ]]; then
             # latest.json is what the apps read when they check for updates online.
             base="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
             jq -n --arg version "$LEAF_VERSION" --rawfile notes changes.md \
               --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
               --arg winUrl "$base/$windows" --rawfile winSig "$windows.sig" \
               --arg macUrl "$base/$mac" --rawfile macSig "$mac.sig" \
+              --arg apkUrl "$base/$android" --rawfile apkSig "$android.sig" \
+              --arg apkHash "$(sha256sum "$android" | cut -d' ' -f1)" --argjson apkCode "$ANDROID_CODE" \
               '{version: $version, notes: $notes, pub_date: $date, platforms: {
                  "windows-x86_64": {url: $winUrl, signature: $winSig},
                  "darwin-x86_64": {url: $macUrl, signature: $macSig},
-                 "darwin-aarch64": {url: $macUrl, signature: $macSig}}}' > latest.json
+                 "darwin-aarch64": {url: $macUrl, signature: $macSig},
+                 "android-aarch64": {url: $apkUrl, signature: $apkSig, version: $version,
+                   versionCode: $apkCode, sha256: $apkHash}}}' > latest.json
             # The update package carries the same information and the signed installers, for offline updates.
             zip -q "leaf-update-$RELEASE_TAG.zip" latest.json "$windows" "$mac"
             gh release upload "$RELEASE_TAG" latest.json "leaf-update-$RELEASE_TAG.zip" --clobber
@@ -288,7 +404,7 @@ jobs:
             echo '::warning::The apps were not signed for updates, so this snapshot has no latest.json or update package.'
           fi
           shopt -s nullglob
-          sha256sum leaf-*.zip leaf-*.exe leaf-*.dmg leaf-*.tar.gz > SHA256SUMS
+          sha256sum leaf-*.zip leaf-*.exe leaf-*.dmg leaf-*.tar.gz leaf-*.apk > SHA256SUMS
           gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
           gh release delete-asset "$RELEASE_TAG" changes.md --yes
 

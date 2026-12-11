@@ -2,7 +2,7 @@
 
 把时间留给阅读。
 
-一个为 Windows、MacBook、iPhone 和 iPad 设计的文档阅读器：网页版随开随用，Windows 和 Mac 另有桌面版，直接打开和保存电脑上的文件。打开文件即可阅读，也能新建和编辑文档；简洁的纸张界面搭配适合长文的排版。
+一个为 Windows、MacBook、iPhone、iPad 和安卓手机设计的文档阅读器：网页版随开随用，Windows、Mac 和安卓另有 App，直接打开和保存设备上的文件。打开文件即可阅读，也能新建和编辑文档；简洁的纸张界面搭配适合长文的排版。
 
 **在线使用：** [docreader.fkonline.workers.dev](https://docreader.fkonline.workers.dev)
 
@@ -51,6 +51,17 @@
 
 桌面版目前没有付费的代码签名：Windows 第一次打开可能提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」；Mac 可能提示无法验证开发者，到「系统设置」→「隐私与安全性」底部点「仍要打开」。去掉这些提示需要 Apple Developer 账号（每年 99 美元，用于签名和公证）和 Windows 代码签名证书。
 
+## 安卓版
+
+在 [Releases](https://github.com/fsfrank9/DocReader/releases/latest) 下载 `leaf-android-arm64-*.apk`，在手机上点开安装（Android 7 及以上）。第一次安装时，系统可能要求允许浏览器或文件管理器「安装未知应用」。界面和网页版相同：
+
+- 在其他 App 里用「打开方式」或「分享」选纸间即可打开文档。
+- 在纸间里「打开文档」选的文件会留在原处，编辑后直接保存回原文件。其他 App 交过来的文档，如果对方不允许纸间长期访问（微信、邮件等通常如此），纸间会把副本放进书架，修改保存在副本里，可以用「另存为…」存回手机。
+- 右上角「…」里的「检查更新」从 GitHub 下载新版本，交给系统安装；第一次更新要允许纸间「安装未知应用」一次。也可以直接下载新的 APK 点开覆盖安装。
+- 安卓版暂时没有「添加文件夹」和多窗口。
+
+谷歌从 2026 年 9 月起在部分国家要求安卓 App 的开发者做身份验证，计划 2027 年起覆盖全球。到时安装未验证开发者的 App 要先走一次系统的「高级安装」流程，或者由开发者注册免费的有限分发账号。
+
 ## 本地开发
 
 使用 Node.js 22.13+，建议 Node.js 24 LTS。
@@ -73,6 +84,8 @@ npm run preview
 npm run desktop        # 开发窗口
 npm run desktop:build  # 在当前系统打包
 ```
+
+安卓版的工程在 `src-tauri/gen/android/`（打开文档、保存和更新在 `LeafPlugin.kt`），需要 Android SDK、NDK 和 JDK 17 以上，再用 `npx tauri android dev` 或 `npx tauri android build --apk --target aarch64`。正式的安装包由 GitHub Actions 构建并签名。
 
 ## Cloudflare Workers 部署
 
@@ -101,20 +114,21 @@ React、Vite、Cloudflare Workers Static Assets、IndexedDB、Markdown-it、KaTe
 
 ## 自动发布版本快照
 
-每次推送到 `main`，GitHub Actions 的 **Publish release snapshot** 都会构建网页版、Windows 版和 Mac 版，全部成功后自动发布一个新的 [GitHub Release](https://github.com/fsfrank9/DocReader/releases)。Cloudflare 继续独立负责网页部署。
+每次推送到 `main`，GitHub Actions 的 **Publish release snapshot** 都会构建网页版、Windows 版、Mac 版和安卓版，全部成功后自动发布一个新的 [GitHub Release](https://github.com/fsfrank9/DocReader/releases)。Cloudflare 继续独立负责网页部署。
 
 - 标签采用 `snapshot-提交日期时间-短提交号`，固定指向本次构建的提交；日期时间使用 UTC。
-- 每个版本附带 `leaf-web-*.zip`、两个桌面版安装包、更新包 `leaf-update-*.zip`、在线更新用的 `latest.json`、`SHA256SUMS` 和 GitHub 自动提供的源码压缩包。网页压缩包可部署到静态网站服务的根目录。
+- 每个版本附带 `leaf-web-*.zip`、两个桌面版安装包、安卓版 `leaf-android-arm64-*.apk`、更新包 `leaf-update-*.zip`、在线更新用的 `latest.json`、`SHA256SUMS` 和 GitHub 自动提供的源码压缩包。网页压缩包可部署到静态网站服务的根目录。
 - 桌面版版本号为 `package.json` 的前两位加提交数，例如 `1.3.512`，保证每个快照都比上一个新。PR 预览包是下一个正式版的预发布版，例如 `1.3.513-pr.4.2`，所以合并后的正式版总能更新它。
-- 本仓库分支发起的 Pull Request 会把桌面版放进草稿版本 `preview-pr-编号` 供试用，关闭 Pull Request 后自动删除。
+- 安卓版用同一个版本号，另有一个只增不减的内部编号（提交数乘 100 再加两位），系统靠它判断新旧。
+- 本仓库分支发起的 Pull Request 会把桌面版和安卓版放进草稿版本 `preview-pr-编号` 供试用，关闭 Pull Request 后自动删除。
 - 构建产物直接上传到 Release，不使用 Actions 构件存储；只用 Actions 缓存加快 Rust 编译。公开仓库使用 GitHub 自带的运行器不计费。
 - 同一个提交重复运行会复用已有快照。也可以在 Actions 页面手动运行该工作流。
 - 快照保存应用代码与构建产物；书架文档继续保存在各设备上。
 
-### 开启桌面版更新
+### 开启 App 更新
 
-更新包用一把私钥签名，桌面版只安装签名对得上的更新。这把钥匙由一个仓库 Secret 生成：构建时用它算出同一对钥匙，私钥只在构建步骤里用，不打印、不上传，公钥编进 App。没有设置时照常构建，只是关闭更新。设置一次即可：
+更新包用一把私钥签名，桌面版只安装签名对得上的更新。安卓版的签名钥匙也由同一个 Secret 算出，安卓只允许同一把钥匙签名的新版本覆盖安装。这把钥匙由一个仓库 Secret 生成：构建时用它算出同一对钥匙，私钥只在构建步骤里用，不打印、不上传，公钥编进 App。没有设置时照常构建，只是关闭更新。设置一次即可：
 
 1. 准备一串至少 32 位的随机字符，用密码管理器生成就行（比如 64 位、字母加数字）。
 2. 仓库 **Settings → Secrets and variables → Actions → Secrets**，点 **New repository secret**：名字填 `LEAF_UPDATER_SECRET`，内容贴这串字符。
-3. 这串字符另外妥善保存。丢了或者改了，已安装的桌面版就认不出新的更新，只能手动重装新版本。
+3. 这串字符另外妥善保存。丢了或者改了，已安装的桌面版就认不出新的更新，只能手动重装新版本；安卓版要先卸载再装新版本（书架里的副本会一起删掉）。

@@ -1,5 +1,5 @@
-// Bridge to the Windows and Mac apps (src-tauri). In the browser `desktop` is null and the
-// reader keeps its own copies of documents; in the apps it reads and saves the files on disk.
+// Bridge to the Windows, Mac and Android apps (src-tauri). In the browser `desktop` is null and
+// the reader keeps its own copies of documents; in the apps it reads and saves the files on disk.
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { ask, message, open, save } from '@tauri-apps/plugin-dialog';
@@ -10,7 +10,8 @@ const documents = [{ name: '纸间支持的文档', extensions: SUPPORTED_EXTENS
 const failure = (error) => new Error(typeof error === 'string' ? error : error?.message || String(error));
 const call = (command, args, options) => invoke(command, args, options).catch((error) => { throw failure(error); });
 
-export const fileName = (path) => path.split(/[\\/]/).pop();
+// Android names a document `content://…#name.ext`: the system's address for it plus its name.
+export const fileName = (path) => /^content:/.test(path) ? path.slice(path.indexOf('#') + 1) : path.split(/[\\/]/).pop();
 export const folderOf = (path) => path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
 
 // Resolves a relative link inside a document against the document's own folder.
@@ -23,8 +24,31 @@ export function resolvePath(documentPath, link) {
   return parts.join(separator);
 }
 
-export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window ? {
-  pickDocuments: async () => [].concat(await open({ multiple: true, filters: documents }) ?? []),
+const app = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const android = app && /Android/i.test(navigator.userAgent);
+
+// Documents handed to the Android app either stay where they are (`path`) or, when 纸间 can't
+// keep access to them, arrive as a copy that the reader keeps in its own library.
+async function handedOver(entries) {
+  const opened = { paths: [], copies: [], errors: [] };
+  for (const entry of entries) {
+    if (entry.path) opened.paths.push(entry.path);
+    else if (entry.copy) {
+      try { opened.copies.push(new File([await call('read_document', { path: entry.copy })], entry.name, { lastModified: entry.modified || Date.now() })); }
+      catch (e) { opened.errors.push(e.message); }
+    } else if (entry.error) opened.errors.push(entry.error);
+  }
+  return opened;
+}
+
+const androidOnly = android ? {
+  pickDocuments: async () => handedOver(await call('pick_documents')),
+  takeOpenedFiles: async () => handedOver(await call('take_opened_files')),
+  chooseSaveLocation: (defaultPath) => call('choose_save_location', { name: fileName(defaultPath) }),
+} : {};
+
+export const desktop = app ? {
+  pickDocuments: async () => ({ paths: [].concat(await open({ multiple: true, filters: documents }) ?? []), copies: [], errors: [] }),
   pickFolder: () => open({ directory: true }),
   pickUpdatePackage: () => open({ filters: [{ name: '纸间更新包', extensions: ['zip'] }] }),
   chooseSaveLocation: (defaultPath) => save({ defaultPath, filters: documents }),
@@ -35,7 +59,7 @@ export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
     return call('write_document', bytes, { headers: { path: encodeURIComponent(path) } });
   },
   listFolder: (path) => call('list_folder', { path }),
-  takeOpenedFiles: () => call('take_opened_files'),
+  takeOpenedFiles: async () => ({ paths: await call('take_opened_files'), copies: [], errors: [] }),
   newWindow: () => call('new_window'),
   updateStatus: () => call('update_status'),
   checkUpdate: () => call('check_update'),
@@ -53,4 +77,5 @@ export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
     const stop = getCurrentWebviewWindow().onDragDropEvent((event) => handler(event.payload));
     return () => { stop.then((unlisten) => unlisten()); };
   },
+  ...androidOnly,
 } : null;
