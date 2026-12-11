@@ -10,7 +10,8 @@
     "deploy": "cf deploy --prebuilt",
     "build:desktop": "vite build --mode desktop",
     "desktop": "tauri dev",
-    "desktop:build": "tauri build"
+    "desktop:build": "tauri build",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@mdit/plugin-katex": "1.2.1",
