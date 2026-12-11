@@ -113,10 +113,8 @@ React、Vite、Cloudflare Workers Static Assets、IndexedDB、Markdown-it、KaTe
 
 ### 开启桌面版更新
 
-更新包用一把私钥签名，桌面版只安装签名对得上的更新。没有设置时照常构建，只是关闭更新。设置一次即可：
+更新包用一把私钥签名，桌面版只安装签名对得上的更新。这把钥匙由一个仓库 Secret 生成：构建时用它算出同一对钥匙，私钥只在构建步骤里用，不打印、不上传，公钥编进 App。没有设置时照常构建，只是关闭更新。设置一次即可：
 
-1. 在装了 Node.js 的电脑上运行 `npx @tauri-apps/cli signer generate -w leaf-updater.key`，设一个密码。会得到 `leaf-updater.key`（私钥）和 `leaf-updater.key.pub`（公钥）。
-2. 仓库 **Settings → Secrets and variables → Actions**：
-   - **Secrets** 新建 `TAURI_SIGNING_PRIVATE_KEY`，内容是 `leaf-updater.key` 的全部内容；再新建 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，内容是密码。
-   - **Variables** 新建 `LEAF_UPDATER_PUBKEY`，内容是 `leaf-updater.key.pub` 的全部内容。
-3. 私钥和密码另外妥善保存。丢了以后，已安装的桌面版就收不到更新，只能手动重装新版本。
+1. 准备一串至少 32 位的随机字符，用密码管理器生成就行（比如 64 位、字母加数字）。
+2. 仓库 **Settings → Secrets and variables → Actions → Secrets**，点 **New repository secret**：名字填 `LEAF_UPDATER_SECRET`，内容贴这串字符。
+3. 这串字符另外妥善保存。丢了或者改了，已安装的桌面版就认不出新的更新，只能手动重装新版本。

@@ -159,11 +159,9 @@ jobs:
     permissions:
       contents: write
     env:
-      # Updates are signed with this key and the apps carry the matching public key.
-      # Without them the apps still build, with updates switched off (see README).
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      LEAF_UPDATER_PUBKEY: ${{ vars.LEAF_UPDATER_PUBKEY }}
+      # Updates are signed with a key pair made from this secret, and the apps carry the
+      # matching public key. Without it the apps still build, with updates switched off.
+      LEAF_UPDATER_SECRET: ${{ secrets.LEAF_UPDATER_SECRET }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -200,12 +198,17 @@ jobs:
           BUILD_ARGS: ${{ matrix.build }}
         run: |
           signed=false
-          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -n "$LEAF_UPDATER_PUBKEY" ]]; then
+          if [[ -n "$LEAF_UPDATER_SECRET" ]]; then
+            # The keys only live in this step's environment; nothing prints or saves them.
+            TAURI_SIGNING_PRIVATE_KEY="$(node scripts/updater-key.mjs private)"
+            echo "::add-mask::$TAURI_SIGNING_PRIVATE_KEY"
+            LEAF_UPDATER_PUBKEY="$(node scripts/updater-key.mjs public)"
+            export TAURI_SIGNING_PRIVATE_KEY LEAF_UPDATER_PUBKEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
             signed=true
           else
-            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD LEAF_UPDATER_PUBKEY
-            echo '::warning::No update signing key is set, so this build has updates switched off. See README.'
+            echo '::warning::LEAF_UPDATER_SECRET is not set, so this build has updates switched off. See README.'
           fi
+          unset LEAF_UPDATER_SECRET
           config="{\"version\":\"$LEAF_VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$signed}}"
           npx tauri build --ci --config "$config" $BUILD_ARGS
 
