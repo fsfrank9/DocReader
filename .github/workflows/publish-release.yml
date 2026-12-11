@@ -209,7 +209,10 @@ jobs:
             echo '::warning::LEAF_UPDATER_SECRET is not set, so this build has updates switched off. See README.'
           fi
           unset LEAF_UPDATER_SECRET
-          config="{\"version\":\"$LEAF_VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$signed}}"
+          config="{\"version\":\"$LEAF_VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$signed}"
+          # The bundler checks each update signature against the public key in the config.
+          if [[ "$signed" == true ]]; then config="$config,\"plugins\":{\"updater\":{\"pubkey\":\"$LEAF_UPDATER_PUBKEY\"}}"; fi
+          config="$config}"
           npx tauri build --ci --config "$config" $BUILD_ARGS
 
       - name: Upload the app
