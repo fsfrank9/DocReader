@@ -57,7 +57,7 @@ export function useDocumentEditor({ onSaved } = {}) {
   const begin = useCallback((record, text, format) => {
     clearTimeout(timer.current);
     session.current += 1;
-    const initial = { id: record.id, name: record.name, text, format: inferTextFormat(record.name, format || record.format) };
+    const initial = { id: record.id, name: record.name, path: record.path, text, format: inferTextFormat(record.name, format || record.format) };
     current.current = initial;
     persisted.current = initial;
     savedRecord.current = record;

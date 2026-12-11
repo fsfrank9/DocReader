@@ -1,0 +1,88 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "纸间 Leaf",
+  "mainBinaryName": "Leaf",
+  "version": "../package.json",
+  "identifier": "io.github.fsfrank9.leaf",
+  "build": {
+    "frontendDist": "../dist-desktop",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build:desktop"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "纸间 · Leaf",
+        "width": 1280,
+        "height": 860,
+        "minWidth": 380,
+        "minHeight": 520,
+        "center": true,
+        "backgroundColor": "#faf8f3"
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "worker-src": "'self' blob:",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' blob: data: https:",
+        "font-src": "'self' data:",
+        "media-src": "'self' blob: data: https:",
+        "connect-src": "'self' blob: data: ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "app", "dmg"],
+    "publisher": "fsfrank9",
+    "category": "Productivity",
+    "shortDescription": "纸间 · Leaf 文档阅读器",
+    "longDescription": "把时间留给阅读。打开本地文档直接阅读和编辑。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      { "ext": ["md", "markdown", "mdown"], "name": "Markdown 文档", "description": "Markdown 文档", "role": "Editor" },
+      { "ext": ["txt", "text", "log"], "name": "文本文档", "description": "文本文档", "role": "Editor", "rank": "Alternate" },
+      { "ext": ["pdf"], "name": "PDF 文档", "description": "PDF 文档", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["epub"], "name": "EPUB 电子书", "description": "EPUB 电子书", "role": "Viewer" },
+      { "ext": ["docx"], "name": "Word 文档", "description": "Word 文档", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["xlsx"], "name": "Excel 表格", "description": "Excel 表格", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["pptx"], "name": "PowerPoint 演示文稿", "description": "PowerPoint 演示文稿", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["rtf"], "name": "RTF 文档", "description": "RTF 文档", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["html", "htm"], "name": "网页文档", "description": "网页文档", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["json"], "name": "JSON 文档", "description": "JSON 文档", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["csv", "tsv"], "name": "表格数据", "description": "表格数据", "role": "Viewer", "rank": "Alternate" }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"]
+      }
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": ["https://github.com/fsfrank9/DocReader/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

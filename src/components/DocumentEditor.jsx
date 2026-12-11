@@ -70,7 +70,7 @@ export function DocumentEditor({ draft, status, error, onChange, onSave, onDone 
     <header className="editor-header">
       <div className="editor-file">
         <span className="format-badge">{markdown ? 'MD' : draft.format.toUpperCase()}</span>
-        <input className="editor-filename" aria-label="文档名称" value={draft.name} onChange={(event) => onChange({ name: event.target.value })} spellCheck={false} />
+        <input className="editor-filename" aria-label="文档名称" value={draft.name} onChange={(event) => onChange({ name: event.target.value })} spellCheck={false} readOnly={Boolean(draft.path)} title={draft.path ? '直接保存到原文件' : undefined} />
       </div>
       <div className="editor-header-actions">
         <span className={`editor-save-status status-${status}`} role="status">{status === 'saved' && <Check size={14} />}{status === 'saving' && <CircleNotch size={14} className="editor-spinner" />}{saveLabels[status]}</span>
