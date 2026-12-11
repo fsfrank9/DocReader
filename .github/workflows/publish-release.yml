@@ -221,6 +221,8 @@ jobs:
           # The bundler checks each update signature against the public key in the config.
           if [[ "$signed" == true ]]; then config="$config,\"plugins\":{\"updater\":{\"pubkey\":\"$LEAF_UPDATER_PUBKEY\"}}"; fi
           config="$config}"
+          # The Rust cache keeps the target folder, so drop installers left by earlier builds.
+          rm -rf src-tauri/target/release/bundle src-tauri/target/*/release/bundle
           npx tauri build --ci --config "$config" $BUILD_ARGS
 
       - name: Upload the app
