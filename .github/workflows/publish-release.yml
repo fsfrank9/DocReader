@@ -1,6 +1,7 @@
-name: Publish release snapshot
+name: Publish release
 
-# Every push to main publishes a snapshot with the web build and the Windows, Mac and Android apps.
+# Every push to main publishes a release, tagged with its version (v1.3.12), with the web build and
+# the Windows, Mac and Android apps.
 # A pull request from this repository gets the same apps in a draft "preview-pr-N" release,
 # deleted when the pull request closes. Files go straight onto the release: this workflow stores
 # no workflow artifacts, so it uses none of the account's artifact storage.
@@ -32,9 +33,9 @@ jobs:
     permissions:
       contents: write
     outputs:
-      tag: ${{ steps.snapshot.outputs.tag }}
-      version: ${{ steps.snapshot.outputs.version }}
-      android-code: ${{ steps.snapshot.outputs.android-code }}
+      tag: ${{ steps.info.outputs.tag }}
+      version: ${{ steps.info.outputs.version }}
+      android-code: ${{ steps.info.outputs.android-code }}
       build: ${{ steps.release.outputs.build }}
     steps:
       - name: Check out the exact update
@@ -44,18 +45,15 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Describe the snapshot
-        id: snapshot
+      - name: Describe the release
+        id: info
         shell: bash
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           sha="$(git rev-parse HEAD)"
-          commit_time="$(git show -s --format=%cI "$sha")"
-          stamp="$(date -u -d "$commit_time" +%Y%m%d-%H%M%S)"
-          web_version="$(node -p "require('./package.json').version")"
-          # The apps count commits for the last part, so each snapshot is newer than the one before.
+          # The last part counts commits, so each release is newer than the one before.
           major_minor="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")"
           version="$major_minor.$(git rev-list --count "$sha")"
           # Android compares versions by a single number: the commit count with two more digits,
@@ -63,7 +61,7 @@ jobs:
           android_code="$(( $(git rev-list --count "$sha") * 100 + 99 ))"
           if [[ -n "$PR_NUMBER" ]]; then
             # A preview is a pre-release of the next main build (merges are squashed, so that is
-            # main's count + 1), so the next official snapshot always counts as newer.
+            # main's count + 1), so the next official release always counts as newer.
             next="$(( $(git rev-list --count "origin/$BASE_REF") + 1 ))"
             ahead="$(git rev-list --count "origin/$BASE_REF..$sha")"
             version="$major_minor.$next-pr.$PR_NUMBER.$ahead"
@@ -73,12 +71,12 @@ jobs:
             tag="preview-pr-$PR_NUMBER"
             title="纸间 · Leaf 预览 #$PR_NUMBER · $version"
           else
-            tag="snapshot-$stamp-${sha:0:8}"
-            title="纸间 · Leaf $web_version · $stamp"
+            tag="v$version"
+            title="纸间 · Leaf $version"
           fi
           printf 'sha=%s\ntag=%s\nversion=%s\nandroid-code=%s\ntitle=%s\n' "$sha" "$tag" "$version" "$android_code" "$title" >> "$GITHUB_OUTPUT"
 
-          previous_tag="$(git describe --tags --match 'snapshot-*' --abbrev=0 "$sha^" 2>/dev/null || true)"
+          previous_tag="$(git describe --tags --match 'v[0-9]*' --match 'snapshot-*' --abbrev=0 "$sha^" 2>/dev/null || true)"
           revision="$sha"
           if [[ -n "$previous_tag" ]]; then
             revision="$previous_tag..$sha"
@@ -86,8 +84,8 @@ jobs:
           mkdir -p release
           git log "$revision" --format='- %s (%h)' > release/changes.md
           {
-            printf '## 纸间 · Leaf %s\n\n' "$web_version"
-            printf '[对应提交](https://github.com/%s/commit/%s) · 桌面版 %s\n\n' "$GITHUB_REPOSITORY" "$sha" "$version"
+            printf '## 纸间 · Leaf %s\n\n' "$version"
+            printf '[对应提交](https://github.com/%s/commit/%s)\n\n' "$GITHUB_REPOSITORY" "$sha"
             printf '### 本次更新\n\n'
             cat release/changes.md
             printf '\n### 下载\n\n'
@@ -108,13 +106,13 @@ jobs:
         id: release
         shell: bash
         env:
-          RELEASE_TAG: ${{ steps.snapshot.outputs.tag }}
-          RELEASE_TITLE: ${{ steps.snapshot.outputs.title }}
-          RELEASE_SHA: ${{ steps.snapshot.outputs.sha }}
+          RELEASE_TAG: ${{ steps.info.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.info.outputs.title }}
+          RELEASE_SHA: ${{ steps.info.outputs.sha }}
         run: |
           draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
           if [[ "$draft" == 'false' ]]; then
-            printf 'Snapshot already published: %s\n' "$RELEASE_TAG"
+            printf 'Release already published: %s\n' "$RELEASE_TAG"
             echo 'build=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -414,7 +412,7 @@ jobs:
             zip -q "leaf-update-$RELEASE_TAG.zip" latest.json "$windows" "$mac"
             gh release upload "$RELEASE_TAG" latest.json "leaf-update-$RELEASE_TAG.zip" --clobber
           else
-            echo '::warning::The apps were not signed for updates, so this snapshot has no latest.json or update package.'
+            echo '::warning::The apps were not signed for updates, so this release has no latest.json or update package.'
           fi
           shopt -s nullglob
           sha256sum leaf-*.zip leaf-*.exe leaf-*.dmg leaf-*.tar.gz leaf-*.apk > SHA256SUMS
