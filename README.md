@@ -4,7 +4,7 @@
 
 一个为 Windows、MacBook、iPhone、iPad 和安卓手机设计的文档阅读器：网页版随开随用，Windows、Mac 和安卓另有 App，直接打开和保存设备上的文件。打开文件即可阅读，也能新建和编辑文档；简洁的纸张界面搭配适合长文的排版。
 
-**在线使用：** [docreader.fkonline.workers.dev](https://docreader.fkonline.workers.dev)
+**网页版：** 部署到你自己的 Cloudflare 账号即可使用，步骤见下文「[部署到 Cloudflare Workers](#部署到-cloudflare-workers)」。不想部署的话，也可以直接用 Windows、Mac 或安卓 App。
 
 ## 阅读
 
@@ -87,13 +87,17 @@ npm run desktop:build  # 在当前系统打包
 
 安卓版的工程在 `src-tauri/gen/android/`（打开文档、保存和更新在 `LeafPlugin.kt`），需要 Android SDK、NDK 和 JDK 17 以上，再用 `npx tauri android dev` 或 `npx tauri android build --apk --target aarch64`。正式的安装包由 GitHub Actions 构建并签名。
 
-## Cloudflare Workers 部署
+## 部署到 Cloudflare Workers
 
-仓库连接已有的 `docreader` Worker，`main` 提交触发自动部署：
+本仓库不提供公共的在线地址。想用网页版，请部署到你自己的 Cloudflare 账号：
+
+1. Fork 本仓库。
+2. 在 Cloudflare 控制台新建一个 Worker，用 Workers Builds 连接你 fork 的仓库，按下表填写。Worker 名称默认是 `cloudflare.config.ts` 里的 `docreader`，可以改成你自己的。
+3. 之后每次推送到 `main` 都会自动部署，地址显示在你的 Cloudflare 控制台里。
 
 | 设置 | 值 |
 | --- | --- |
-| 仓库 | `fsfrank9/DocReader` |
+| 仓库 | 你 fork 的仓库 |
 | 生产分支 | `main` |
 | 根目录 | `/` |
 | 构建命令 | `npm run build` |

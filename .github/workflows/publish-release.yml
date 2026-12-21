@@ -87,7 +87,7 @@ jobs:
           git log "$revision" --format='- %s (%h)' > release/changes.md
           {
             printf '## 纸间 · Leaf %s\n\n' "$web_version"
-            printf '[在线使用](https://docreader.fkonline.workers.dev/) · [对应提交](https://github.com/%s/commit/%s) · 桌面版 %s\n\n' "$GITHUB_REPOSITORY" "$sha" "$version"
+            printf '[对应提交](https://github.com/%s/commit/%s) · 桌面版 %s\n\n' "$GITHUB_REPOSITORY" "$sha" "$version"
             printf '### 本次更新\n\n'
             cat release/changes.md
             printf '\n### 下载\n\n'
