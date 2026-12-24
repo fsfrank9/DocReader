@@ -37,7 +37,8 @@ button { color: inherit; cursor: pointer; border: 0; background: none; -webkit-t
 button, a, input, select { outline-offset: 4px; }
 :focus-visible { outline: 2px solid var(--accent); }
 button:disabled { opacity: .35; cursor: default; }
-button, a, input { touch-action: manipulation; }
+/* Scroll with touch, but no pinch or double-tap zoom of the page. */
+* { touch-action: pan-x pan-y; }
 button { transition: background-color .15s, color .15s, opacity .15s; }
 input, select { color: var(--text); }
 input::placeholder { color: var(--muted); }

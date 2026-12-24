@@ -29,7 +29,6 @@
 .pdf-reader .textLayer .highlight { --highlight-bg-color: #d9b57880; --highlight-selected-bg-color: #c8713c99; }
 .pdf-scroll-container[data-fit='page-fit'] .pdfViewer { padding-top: 2px; }
 .pdf-scroll-container[data-fit='page-fit'] .pdfViewer .page { border-top-width: 0; border-bottom-width: 0; }
-.pdf-reader .annotationLayer a { touch-action: manipulation; }
 .pdf-state { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 30px; background: var(--paper); color: var(--secondary); font-size: 13px; text-align: center; }
 .pdf-state > svg { color: var(--accent); }
 .pdf-state h2 { font-family: var(--serif); color: var(--text); font-size: 21px; font-weight: 600; margin: 6px 0 0; }

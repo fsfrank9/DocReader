@@ -3,7 +3,7 @@ import {
   ArrowClockwise, CaretLeft, CaretRight, CircleNotch, FilePdf, ListBullets,
   LockKey, MagnifyingGlass, Minus, Plus, WarningCircle, X,
 } from '@phosphor-icons/react';
-import { AnnotationMode, GlobalWorkerOptions, PasswordResponses, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { AnnotationMode, GlobalWorkerOptions, PasswordResponses, TouchManager, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { EventBus, FindState, LinkTarget, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import 'pdfjs-dist/web/pdf_viewer.css';
@@ -13,6 +13,10 @@ GlobalWorkerOptions.workerSrc = workerUrl;
 
 const zoomLevels = ['0.5', '0.75', '1', '1.25', '1.5', '2', '3', '4'];
 const fitModes = ['page-width', 'page-fit'];
+const minScale = 0.25;
+const maxScale = 4;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const roundScale = (value) => Math.round(value * 100) / 100;
 
 function OutlineItems({ items, onNavigate }) {
   return <ul>{items.map((item, index) => <li key={index}>
@@ -148,6 +152,44 @@ export function PdfReader({ record, onLoaded, onToast }) {
     resizeObserver.observe(container.current);
     window.addEventListener('pagehide', saveProgress, { signal: controller.signal });
 
+    // Pinching zooms the pages around the fingers. The viewer keeps two decimals of the scale,
+    // so the exact one is kept here for small steps to add up.
+    let pinchScale = 0;
+    let touching = false;
+    function zoomBy(factor, x, y, pan) {
+      if (!ready || !active) return;
+      const current = viewer.currentScale;
+      if (Math.abs(pinchScale - current) > 0.01) pinchScale = current;
+      pinchScale = clamp(pinchScale * factor, minScale, maxScale);
+      const next = roundScale(pinchScale);
+      if (next === roundScale(current)) { if (pan) viewer.panBy(...pan); return; }
+      const { left, top } = container.current.getBoundingClientRect();
+      viewer.updateScale({ scaleFactor: next / current, origin: [x - left, y - top], pan, drawingDelay: 300 });
+    }
+    // Touch screens. Safari before 17.4 lacks AbortSignal.any, which TouchManager needs.
+    if (AbortSignal.any) new TouchManager({
+      container: container.current,
+      signal: controller.signal,
+      isPinchingDisabled: () => !ready,
+      onPinchStart: () => { touching = true; },
+      onPinching: ([x, y], before, now, dx, dy) => zoomBy(now / before, x, y, [dx, dy]),
+      onPanning: (dx, dy) => viewer.panBy(dx, dy),
+      onPinchEnd: () => { touching = false; },
+    });
+    // Trackpads: a pinch arrives as a wheel event with Ctrl, or in Safari as a gesture.
+    let gestureScale = 1;
+    const onContainer = (type, handler) => container.current.addEventListener(type, handler, { passive: true, signal: controller.signal });
+    onContainer('wheel', (event) => {
+      if (!event.ctrlKey) return;
+      const delta = event.deltaMode ? Math.sign(event.deltaY) * 20 : clamp(event.deltaY, -20, 20);
+      zoomBy(Math.exp(-delta / 100), event.clientX, event.clientY);
+    });
+    onContainer('gesturestart', () => { gestureScale = 1; });
+    onContainer('gesturechange', (event) => {
+      if (!touching) zoomBy(event.scale / gestureScale, event.clientX, event.clientY);
+      gestureScale = event.scale;
+    });
+
     async function openDocument() {
       const data = await record.blob.arrayBuffer();
       if (!active) return;
@@ -267,7 +309,7 @@ export function PdfReader({ record, onLoaded, onToast }) {
   function changeZoom(direction) {
     const viewer = runtime.current?.viewer;
     if (!viewer) return;
-    const next = Math.round(Math.min(4, Math.max(0.25, viewer.currentScale * (direction > 0 ? 1.2 : 1 / 1.2))) * 100) / 100;
+    const next = roundScale(clamp(viewer.currentScale * (direction > 0 ? 1.2 : 1 / 1.2), minScale, maxScale));
     viewer.currentScaleValue = String(next);
   }
 
@@ -296,14 +338,14 @@ export function PdfReader({ record, onLoaded, onToast }) {
         <button className="icon-button" type="button" title="下一页" aria-label="下一页" disabled={!ready || page >= total} onClick={() => goToPage(page + 1)}><CaretRight size={18} /></button>
       </div>
       <div className="pdf-zoom-controls">
-        <button className="icon-button" type="button" title="缩小" aria-label="缩小" disabled={!ready || scale <= 0.25} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
+        <button className="icon-button" type="button" title="缩小" aria-label="缩小" disabled={!ready || scale <= minScale} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
         <select aria-label="PDF 缩放" value={scaleValue} disabled={!ready} onChange={(event) => { runtime.current.viewer.currentScaleValue = event.target.value; }}>
           <option value="page-width">适合宽度</option>
           <option value="page-fit">整页显示</option>
           {customZoom && <option value={scaleValue}>{Math.round(scale * 100)}%</option>}
           {zoomLevels.map((level) => <option key={level} value={level}>{Number(level) * 100}%</option>)}
         </select>
-        <button className="icon-button" type="button" title="放大" aria-label="放大" disabled={!ready || scale >= 4} onClick={() => changeZoom(1)}><Plus size={17} /></button>
+        <button className="icon-button" type="button" title="放大" aria-label="放大" disabled={!ready || scale >= maxScale} onClick={() => changeZoom(1)}><Plus size={17} /></button>
         <button className="icon-button pdf-rotate" type="button" title="顺时针旋转" aria-label="顺时针旋转" disabled={!ready} onClick={() => { runtime.current.viewer.pagesRotation = (runtime.current.viewer.pagesRotation + 90) % 360; }}><ArrowClockwise size={18} /></button>
       </div>
       <div className="pdf-tool-actions">
