@@ -13,6 +13,10 @@ GlobalWorkerOptions.workerSrc = workerUrl;
 
 const zoomLevels = ['0.5', '0.75', '1', '1.25', '1.5', '2', '3', '4'];
 const fitModes = ['page-width', 'page-fit'];
+const minScale = 0.1;
+const maxScale = 4;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const roundScale = (value) => Math.round(value * 100) / 100;
 
 function OutlineItems({ items, onNavigate }) {
   return <ul>{items.map((item, index) => <li key={index}>
@@ -148,6 +152,62 @@ export function PdfReader({ record, onLoaded, onToast }) {
     resizeObserver.observe(container.current);
     window.addEventListener('pagehide', saveProgress, { signal: controller.signal });
 
+    // Pinching zooms the pages around the fingers. The viewer keeps two decimals of the scale,
+    // so the exact one is kept here for small steps to add up.
+    let pinchScale = 0;
+    function panBy([x, y]) {
+      viewer.panBy(x, y);
+      viewer.update(); // Notes the new position now; the next zoom starts from it.
+    }
+    function zoomBy(factor, x, y, pan) {
+      if (!ready || !active) return;
+      const current = viewer.currentScale;
+      if (Math.abs(pinchScale - current) > 0.01) pinchScale = current;
+      pinchScale = clamp(pinchScale * factor, minScale, Math.max(maxScale, current));
+      const next = roundScale(pinchScale);
+      if (next === roundScale(current)) { if (pan) panBy(pan); return; }
+      container.current.dataset.fit = next; // Page margins depend on it, so change it first.
+      const { left, top } = container.current.getBoundingClientRect();
+      viewer.updateScale({ scaleFactor: next / current, origin: [x - left, y - top], pan, drawingDelay: 300 });
+    }
+    const onContainer = (type, handler, passive = true) => container.current.addEventListener(type, handler, { passive, signal: controller.signal });
+    // Touch screens: two fingers move the pages and, once they spread or close, zoom them.
+    let fingers = null;
+    function onTouch(event) {
+      if (event.touches.length !== 2) { fingers = null; return; }
+      // A finger that was already scrolling keeps scrolling the pages by itself.
+      const scrolling = !event.cancelable;
+      if (!scrolling) event.preventDefault();
+      const [a, b] = event.touches;
+      const now = {
+        x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, zooming: fingers?.zooming,
+        gap: Math.max(20, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+      };
+      if (fingers) {
+        const pan = scrolling ? null : [now.x - fingers.x, now.y - fingers.y];
+        if (now.zooming) zoomBy(now.gap / fingers.gap, fingers.x, fingers.y, pan);
+        else {
+          if (pan) panBy(pan);
+          if (Math.abs(now.gap - fingers.gap) > 8) now.zooming = true;
+          else now.gap = fingers.gap;
+        }
+      }
+      fingers = now;
+    }
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) onContainer(type, onTouch, false);
+    // Trackpads: a pinch arrives as a wheel event with Ctrl, or in Safari as a gesture.
+    let gestureScale = 1;
+    onContainer('wheel', (event) => {
+      if (!event.ctrlKey) return;
+      const delta = event.deltaMode ? Math.sign(event.deltaY) * 20 : clamp(event.deltaY, -20, 20);
+      zoomBy(Math.exp(-delta / 100), event.clientX, event.clientY);
+    });
+    onContainer('gesturestart', () => { gestureScale = 1; });
+    onContainer('gesturechange', (event) => {
+      if (!fingers) zoomBy(event.scale / gestureScale, event.clientX, event.clientY);
+      gestureScale = event.scale;
+    });
+
     async function openDocument() {
       const data = await record.blob.arrayBuffer();
       if (!active) return;
@@ -267,7 +327,8 @@ export function PdfReader({ record, onLoaded, onToast }) {
   function changeZoom(direction) {
     const viewer = runtime.current?.viewer;
     if (!viewer) return;
-    const next = Math.round(Math.min(4, Math.max(0.25, viewer.currentScale * (direction > 0 ? 1.2 : 1 / 1.2))) * 100) / 100;
+    const next = roundScale(clamp(viewer.currentScale * (direction > 0 ? 1.2 : 1 / 1.2), minScale, maxScale));
+    container.current.dataset.fit = next;
     viewer.currentScaleValue = String(next);
   }
 
@@ -296,14 +357,14 @@ export function PdfReader({ record, onLoaded, onToast }) {
         <button className="icon-button" type="button" title="下一页" aria-label="下一页" disabled={!ready || page >= total} onClick={() => goToPage(page + 1)}><CaretRight size={18} /></button>
       </div>
       <div className="pdf-zoom-controls">
-        <button className="icon-button" type="button" title="缩小" aria-label="缩小" disabled={!ready || scale <= 0.25} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
+        <button className="icon-button" type="button" title="缩小" aria-label="缩小" disabled={!ready || scale <= minScale} onClick={() => changeZoom(-1)}><Minus size={17} /></button>
         <select aria-label="PDF 缩放" value={scaleValue} disabled={!ready} onChange={(event) => { runtime.current.viewer.currentScaleValue = event.target.value; }}>
           <option value="page-width">适合宽度</option>
           <option value="page-fit">整页显示</option>
           {customZoom && <option value={scaleValue}>{Math.round(scale * 100)}%</option>}
           {zoomLevels.map((level) => <option key={level} value={level}>{Number(level) * 100}%</option>)}
         </select>
-        <button className="icon-button" type="button" title="放大" aria-label="放大" disabled={!ready || scale >= 4} onClick={() => changeZoom(1)}><Plus size={17} /></button>
+        <button className="icon-button" type="button" title="放大" aria-label="放大" disabled={!ready || scale >= maxScale} onClick={() => changeZoom(1)}><Plus size={17} /></button>
         <button className="icon-button pdf-rotate" type="button" title="顺时针旋转" aria-label="顺时针旋转" disabled={!ready} onClick={() => { runtime.current.viewer.pagesRotation = (runtime.current.viewer.pagesRotation + 90) % 360; }}><ArrowClockwise size={18} /></button>
       </div>
       <div className="pdf-tool-actions">
