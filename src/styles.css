@@ -44,10 +44,14 @@ input, select { color: var(--text); }
 input::placeholder { color: var(--muted); }
 input[type='search']::-webkit-search-cancel-button { display: none; }
 ::selection { color: var(--text); background: var(--accent-wash); }
-/* Only document content and text fields can be selected; the interface around them can't. */
-body, dialog { -webkit-user-select: none; user-select: none; }
-input, textarea, .document-scroll, .pdfViewer { -webkit-user-select: text; user-select: text; }
-.empty-state, .loading-state, .error-state, .article-meta, .article-end, .code-toolbar { -webkit-user-select: none; user-select: none; }
+/* Only document content and text fields can be selected; the interface around them can't. The parts
+   are listed instead of turning off body: PDF.js copies a whole PDF only if Select All starts above its pages. */
+.app > :not(.workspace), .workspace > :not(.reading-layout, .pdf-reader), .reading-layout > :not(.document-scroll), .document-scroll > :not(.reading-page),
+.article-header > .article-meta, .reading-page > .article-end, .code-block > .code-toolbar,
+.pdf-reader > :not(.pdf-body), .pdf-body > :not(.pdf-stage), .pdf-stage > .pdf-state { -webkit-user-select: none; user-select: none; }
+input, textarea { -webkit-user-select: text; user-select: text; }
+/* Dragging a selection past the edge of a PDF scrolls on; it only keeps growing over selectable text. */
+.workspace:has(.textLayer.selecting) :is(.toolbar, .pdf-toolbar, .pdf-search-bar, .pdf-footer) { -webkit-user-select: text; user-select: text; }
 .app { width: 100%; height: 100dvh; display: grid; grid-template-columns: 260px minmax(0, 1fr); background: var(--paper); color: var(--text); }
 .file-input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
 .icon-button { width: 36px; height: 36px; flex: 0 0 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; color: var(--secondary); padding: 0; }

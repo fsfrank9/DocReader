@@ -3,7 +3,7 @@ import {
   ArrowClockwise, CaretLeft, CaretRight, CircleNotch, FilePdf, ListBullets,
   LockKey, MagnifyingGlass, Minus, Plus, WarningCircle, X,
 } from '@phosphor-icons/react';
-import { AnnotationMode, GlobalWorkerOptions, PasswordResponses, TouchManager, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { AnnotationMode, GlobalWorkerOptions, PasswordResponses, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { EventBus, FindState, LinkTarget, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import 'pdfjs-dist/web/pdf_viewer.css';
@@ -13,7 +13,7 @@ GlobalWorkerOptions.workerSrc = workerUrl;
 
 const zoomLevels = ['0.5', '0.75', '1', '1.25', '1.5', '2', '3', '4'];
 const fitModes = ['page-width', 'page-fit'];
-const minScale = 0.25;
+const minScale = 0.1;
 const maxScale = 4;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const roundScale = (value) => Math.round(value * 100) / 100;
@@ -155,30 +155,48 @@ export function PdfReader({ record, onLoaded, onToast }) {
     // Pinching zooms the pages around the fingers. The viewer keeps two decimals of the scale,
     // so the exact one is kept here for small steps to add up.
     let pinchScale = 0;
-    let touching = false;
+    function panBy([x, y]) {
+      viewer.panBy(x, y);
+      viewer.update(); // Notes the new position now; the next zoom starts from it.
+    }
     function zoomBy(factor, x, y, pan) {
       if (!ready || !active) return;
       const current = viewer.currentScale;
       if (Math.abs(pinchScale - current) > 0.01) pinchScale = current;
-      pinchScale = clamp(pinchScale * factor, minScale, maxScale);
+      pinchScale = clamp(pinchScale * factor, minScale, Math.max(maxScale, current));
       const next = roundScale(pinchScale);
-      if (next === roundScale(current)) { if (pan) viewer.panBy(...pan); return; }
+      if (next === roundScale(current)) { if (pan) panBy(pan); return; }
+      container.current.dataset.fit = next; // Page margins depend on it, so change it first.
       const { left, top } = container.current.getBoundingClientRect();
       viewer.updateScale({ scaleFactor: next / current, origin: [x - left, y - top], pan, drawingDelay: 300 });
     }
-    // Touch screens. Safari before 17.4 lacks AbortSignal.any, which TouchManager needs.
-    if (AbortSignal.any) new TouchManager({
-      container: container.current,
-      signal: controller.signal,
-      isPinchingDisabled: () => !ready,
-      onPinchStart: () => { touching = true; },
-      onPinching: ([x, y], before, now, dx, dy) => zoomBy(now / before, x, y, [dx, dy]),
-      onPanning: (dx, dy) => viewer.panBy(dx, dy),
-      onPinchEnd: () => { touching = false; },
-    });
+    const onContainer = (type, handler, passive = true) => container.current.addEventListener(type, handler, { passive, signal: controller.signal });
+    // Touch screens: two fingers move the pages and, once they spread or close, zoom them.
+    let fingers = null;
+    function onTouch(event) {
+      if (event.touches.length !== 2) { fingers = null; return; }
+      // A finger that was already scrolling keeps scrolling the pages by itself.
+      const scrolling = !event.cancelable;
+      if (!scrolling) event.preventDefault();
+      const [a, b] = event.touches;
+      const now = {
+        x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, zooming: fingers?.zooming,
+        gap: Math.max(20, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+      };
+      if (fingers) {
+        const pan = scrolling ? null : [now.x - fingers.x, now.y - fingers.y];
+        if (now.zooming) zoomBy(now.gap / fingers.gap, fingers.x, fingers.y, pan);
+        else {
+          if (pan) panBy(pan);
+          if (Math.abs(now.gap - fingers.gap) > 8) now.zooming = true;
+          else now.gap = fingers.gap;
+        }
+      }
+      fingers = now;
+    }
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) onContainer(type, onTouch, false);
     // Trackpads: a pinch arrives as a wheel event with Ctrl, or in Safari as a gesture.
     let gestureScale = 1;
-    const onContainer = (type, handler) => container.current.addEventListener(type, handler, { passive: true, signal: controller.signal });
     onContainer('wheel', (event) => {
       if (!event.ctrlKey) return;
       const delta = event.deltaMode ? Math.sign(event.deltaY) * 20 : clamp(event.deltaY, -20, 20);
@@ -186,7 +204,7 @@ export function PdfReader({ record, onLoaded, onToast }) {
     });
     onContainer('gesturestart', () => { gestureScale = 1; });
     onContainer('gesturechange', (event) => {
-      if (!touching) zoomBy(event.scale / gestureScale, event.clientX, event.clientY);
+      if (!fingers) zoomBy(event.scale / gestureScale, event.clientX, event.clientY);
       gestureScale = event.scale;
     });
 
@@ -310,6 +328,7 @@ export function PdfReader({ record, onLoaded, onToast }) {
     const viewer = runtime.current?.viewer;
     if (!viewer) return;
     const next = roundScale(clamp(viewer.currentScale * (direction > 0 ? 1.2 : 1 / 1.2), minScale, maxScale));
+    container.current.dataset.fit = next;
     viewer.currentScaleValue = String(next);
   }
 
