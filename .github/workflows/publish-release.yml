@@ -151,10 +151,11 @@ jobs:
         run: |
           # The apps look for updates in the newest release, each in its own latest-*.json. Where
           # this release has none yet, it gets the newest earlier one, so a platform without a new
-          # app finds its last one there instead of nothing.
+          # app finds its last one there instead of nothing. Never one made from this release's
+          # own files: that would pass for an app this release doesn't have.
           mkdir previous
           gh api "repos/$GITHUB_REPOSITORY/releases" --jq '
-            reduce (.[] | select(.draft | not) | .tag_name as $tag | .assets[].name
+            reduce (.[] | select((.draft | not) and .tag_name != env.RELEASE_TAG) | .tag_name as $tag | .assets[].name
               | select(test("^latest.*json$")) | {name: ., tag: $tag}) as $file ({}; .[$file.name] //= $file.tag)
             | to_entries[] | "\(.key) \(.value)"' > previous/list
           while read -r name tag; do

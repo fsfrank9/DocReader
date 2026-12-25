@@ -65,7 +65,8 @@ async function addApp() {
     }
     // The installer first: an app must never hear of an update that can't be downloaded yet. When
     // a repeated job finds its update file in place, everything is there and must stay as signed.
-    if ((await updateFiles())[manifest]?.version !== version) {
+    // A preview always gets the new files: a rewritten commit builds under the same version.
+    if (GITHUB_EVENT_NAME === 'pull_request' || (await updateFiles())[manifest]?.version !== version) {
       await upload(...files);
       await upload(manifest);
     }
