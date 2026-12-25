@@ -1,7 +1,8 @@
 name: Publish release
 
 # Every push to main publishes a release, tagged with its version (v1.3.12), with the web build and
-# the Windows, Mac and Android apps.
+# the Windows, Mac and Android apps. Each app goes onto the release as soon as its own build is
+# done, and the first one publishes it: a platform that fails or waits for a machine holds up no other.
 # A pull request from this repository gets the same apps in a draft "preview-pr-N" release,
 # deleted when the pull request closes. Files go straight onto the release: this workflow stores
 # no workflow artifacts, so it uses none of the account's artifact storage.
@@ -36,7 +37,9 @@ jobs:
       tag: ${{ steps.info.outputs.tag }}
       version: ${{ steps.info.outputs.version }}
       android-code: ${{ steps.info.outputs.android-code }}
+      changes: ${{ steps.info.outputs.changes }}
       build: ${{ steps.release.outputs.build }}
+      desktop: ${{ steps.release.outputs.desktop }}
     steps:
       - name: Check out the exact update
         uses: actions/checkout@v7.0.1
@@ -83,16 +86,19 @@ jobs:
           fi
           mkdir -p release
           git log "$revision" --format='- %s (%h)' > release/changes.md
+          end="end-$(openssl rand -hex 16)"
+          printf 'changes<<%s\n%s\n%s\n' "$end" "$(cat release/changes.md)" "$end" >> "$GITHUB_OUTPUT"
           {
             printf '## 纸间 · Leaf %s\n\n' "$version"
             printf '[对应提交](https://github.com/%s/commit/%s)\n\n' "$GITHUB_REPOSITORY" "$sha"
             printf '### 本次更新\n\n'
             cat release/changes.md
             printf '\n### 下载\n\n'
+            printf '各平台分开打包，先打好的先放上来。这里暂时没有的，可以先到[全部版本](https://github.com/%s/releases)下载上一个。\n\n' "$GITHUB_REPOSITORY"
             printf -- '- `leaf-windows-x64-setup-*.exe`：Windows 版安装程序。\n'
             printf -- '- `leaf-macos-universal-*.dmg`：Mac 版，Apple 芯片和 Intel 都能用。\n'
             printf -- '- `leaf-android-arm64-*.apk`：安卓版，Android 7 及以上的手机和平板。下载后点开安装，以后在纸间里就能检查更新；新版本也可以直接下载这个文件点开覆盖安装。\n'
-            printf -- '- `leaf-update-*.zip`：更新包。不方便联网时，在纸间菜单里选「用更新包升级…」。\n'
+            printf -- '- `leaf-update-windows-*.zip`、`leaf-update-macos-*.zip`：Windows 和 Mac 的更新包。不方便联网时，在纸间菜单里选「用更新包升级…」。\n'
             printf -- '- `leaf-web-*.zip`：已构建的网页文件，可部署到静态网站服务的根目录。\n'
             printf -- '- `Source code`：此版本的完整源码快照。\n'
             printf -- '- `SHA256SUMS`：以上文件的校验值。\n'
@@ -109,26 +115,74 @@ jobs:
           RELEASE_TAG: ${{ steps.info.outputs.tag }}
           RELEASE_TITLE: ${{ steps.info.outputs.title }}
           RELEASE_SHA: ${{ steps.info.outputs.sha }}
+          LEAF_VERSION: ${{ steps.info.outputs.version }}
         run: |
+          build=(web windows macos android)
+          assets=''
           draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [[ -n "$draft" ]]; then assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"; fi
           if [[ "$draft" == 'false' ]]; then
-            printf 'Release already published: %s\n' "$RELEASE_TAG"
-            echo 'build=false' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [[ "$draft" == 'true' ]]; then
+            # Already published: only build what it still lacks. An app is complete once its own
+            # latest-*.json has this version, because that file goes up last.
+            if grep -q '^latest-' <<< "$assets"; then gh release download "$RELEASE_TAG" --dir published --pattern 'latest-*.json'; fi
+            for i in "${!build[@]}"; do
+              file="published/latest-${build[i]/macos/darwin}.json"
+              if [[ "${build[i]}" == 'web' ]]; then
+                if grep -q '^leaf-web-' <<< "$assets"; then unset "build[i]"; fi
+              elif [[ -f "$file" && "$(jq -r .version "$file")" == "$LEAF_VERSION" ]]; then
+                unset "build[i]"
+              fi
+            done
+          elif [[ "$draft" == 'true' ]]; then
             gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes-file release/notes.md --target "$RELEASE_SHA"
           else
             gh release create "$RELEASE_TAG" --draft --target "$RELEASE_SHA" \
               --title "$RELEASE_TITLE" --notes-file release/notes.md
           fi
-          # Carries the change list to the last job without using workflow artifacts; removed there.
-          gh release upload "$RELEASE_TAG" release/changes.md --clobber
-          echo 'build=true' >> "$GITHUB_OUTPUT"
+          printf 'To build for %s: %s\n' "$RELEASE_TAG" "${build[*]:-nothing}"
+          echo "build=${build[*]}" >> "$GITHUB_OUTPUT"
+          jq -nr '"desktop=\($ARGS.positional - ["web", "android"] | tojson)"' --args "${build[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Carry over the update information
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.info.outputs.tag }}
+        run: |
+          # The apps look for updates in the newest release, each in its own latest-*.json. Where
+          # this release has none yet, it gets the newest earlier one, so a platform without a new
+          # app finds its last one there instead of nothing. Never one made from this release's
+          # own files: that would pass for an app this release doesn't have.
+          mkdir previous
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq '
+            reduce (.[] | select((.draft | not) and .tag_name != env.RELEASE_TAG) | .tag_name as $tag | .assets[].name
+              | select(test("^latest.*json$")) | {name: ., tag: $tag}) as $file ({}; .[$file.name] //= $file.tag)
+            | to_entries[] | "\(.key) \(.value)"' > previous/list
+          while read -r name tag; do
+            # Try again if it fails: that release may be replacing the file at this very moment.
+            for pause in 5 10 20 0; do
+              if gh release download "$tag" --dir previous --pattern "$name" --clobber < /dev/null; then break; fi
+              if (( pause == 0 )); then exit 1; fi
+              sleep "$pause"
+            done
+          done < previous/list
+          if [[ -f previous/latest.json ]]; then
+            # Up to 1.3.14 there was one file for all platforms, in the same format.
+            for system in windows darwin android; do
+              if [[ ! -f "previous/latest-$system.json" ]]; then cp previous/latest.json "previous/latest-$system.json"; fi
+            done
+          fi
+          assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          missing=()
+          shopt -s nullglob
+          for file in previous/latest*.json; do
+            if ! grep -qx "${file##*/}" <<< "$assets"; then missing+=("$file"); fi
+          done
+          if (( ${#missing[@]} )); then gh release upload "$RELEASE_TAG" "${missing[@]}" --clobber; fi
 
   web:
     needs: prepare
-    if: needs.prepare.outputs.build == 'true' && github.event_name != 'pull_request'
+    if: contains(needs.prepare.outputs.build, 'web') && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -158,18 +212,12 @@ jobs:
 
   desktop:
     needs: prepare
-    if: needs.prepare.outputs.build == 'true'
+    if: needs.prepare.outputs.desktop != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            name: windows
-            build: --bundles nsis
-          - os: macos-latest
-            name: macos
-            build: --target universal-apple-darwin --bundles app,dmg
-    runs-on: ${{ matrix.os }}
+        name: ${{ fromJSON(needs.prepare.outputs.desktop) }}
+    runs-on: ${{ matrix.name }}-latest
     permissions:
       contents: write
     env:
@@ -209,7 +257,7 @@ jobs:
         shell: bash
         env:
           LEAF_VERSION: ${{ needs.prepare.outputs.version }}
-          BUILD_ARGS: ${{ matrix.build }}
+          BUILD_ARGS: ${{ matrix.name == 'macos' && '--target universal-apple-darwin --bundles app,dmg' || '--bundles nsis' }}
         run: |
           signed=false
           if [[ -n "$LEAF_UPDATER_SECRET" ]]; then
@@ -231,10 +279,12 @@ jobs:
           rm -rf src-tauri/target/release/bundle src-tauri/target/*/release/bundle
           npx tauri build --ci --config "$config" $BUILD_ARGS
 
-      - name: Upload the app
+      - name: Publish the app
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          LEAF_VERSION: ${{ needs.prepare.outputs.version }}
+          CHANGES: ${{ needs.prepare.outputs.changes }}
           PLATFORM: ${{ matrix.name }}
         run: |
           mkdir -p release
@@ -253,13 +303,11 @@ jobs:
             done
           fi
           ls -la release
-          files=(release/*)
-          if (( ${#files[@]} == 0 )); then echo '::error::The build made no installer.'; exit 1; fi
-          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          node scripts/release.mjs "$PLATFORM"
 
   android:
     needs: prepare
-    if: needs.prepare.outputs.build == 'true'
+    if: contains(needs.prepare.outputs.build, 'android')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -332,10 +380,13 @@ jobs:
             fi
           fi
 
-      - name: Sign and upload the app
+      - name: Sign and publish the app
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          LEAF_VERSION: ${{ needs.prepare.outputs.version }}
+          ANDROID_CODE: ${{ needs.prepare.outputs.android-code }}
+          CHANGES: ${{ needs.prepare.outputs.changes }}
         run: |
           shopt -s nullglob globstar
           apks=(src-tauri/gen/android/app/build/outputs/apk/**/*release*.apk)
@@ -361,76 +412,46 @@ jobs:
           rm -rf "$key" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" verify --print-certs "$apk"
           if [[ "$signed" == true ]]; then
-            # The update signature every platform has in latest.json, made the way the desktop job does.
+            # The update signature every platform has in its latest-*.json, made the way the desktop job does.
             TAURI_SIGNING_PRIVATE_KEY="$(LEAF_UPDATER_SECRET="$secret" node scripts/updater-key.mjs private)"
             echo "::add-mask::$TAURI_SIGNING_PRIVATE_KEY"
             export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
             npx tauri signer sign "$apk"
           fi
-          unset secret
+          unset secret TAURI_SIGNING_PRIVATE_KEY
           ls -la release
-          gh release upload "$RELEASE_TAG" release/* --clobber
+          node scripts/release.mjs android
 
+  # Adds what covers all platforms, once every build has ended one way or the other.
   finish:
     needs: [prepare, web, desktop, android]
-    if: >-
-      always() && needs.prepare.outputs.build == 'true' && needs.desktop.result == 'success' &&
-      needs.android.result == 'success' &&
-      (needs.web.result == 'success' || needs.web.result == 'skipped')
+    if: always() && needs.prepare.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
     steps:
-      - name: Add the update information and the update package
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          LEAF_VERSION: ${{ needs.prepare.outputs.version }}
-          ANDROID_CODE: ${{ needs.prepare.outputs.android-code }}
-        run: |
-          mkdir release && cd release
-          gh release download "$RELEASE_TAG" --pattern 'leaf-*' --pattern 'changes.md'
-          windows="leaf-windows-x64-setup-$RELEASE_TAG.exe"
-          mac="leaf-macos-universal-$RELEASE_TAG.app.tar.gz"
-          android="leaf-android-arm64-$RELEASE_TAG.apk"
-          if [[ -f "$windows.sig" && -f "$mac.sig" && -f "$android.sig" ]]; then
-            # latest.json is what the apps read when they check for updates online.
-            base="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
-            jq -n --arg version "$LEAF_VERSION" --rawfile notes changes.md \
-              --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-              --arg winUrl "$base/$windows" --rawfile winSig "$windows.sig" \
-              --arg macUrl "$base/$mac" --rawfile macSig "$mac.sig" \
-              --arg apkUrl "$base/$android" --rawfile apkSig "$android.sig" \
-              --arg apkHash "$(sha256sum "$android" | cut -d' ' -f1)" --argjson apkCode "$ANDROID_CODE" \
-              '{version: $version, notes: $notes, pub_date: $date, platforms: {
-                 "windows-x86_64": {url: $winUrl, signature: $winSig},
-                 "darwin-x86_64": {url: $macUrl, signature: $macSig},
-                 "darwin-aarch64": {url: $macUrl, signature: $macSig},
-                 "android-aarch64": {url: $apkUrl, signature: $apkSig, version: $version,
-                   versionCode: $apkCode, sha256: $apkHash}}}' > latest.json
-            # The update package carries the same information and the signed installers, for offline updates.
-            zip -q "leaf-update-$RELEASE_TAG.zip" latest.json "$windows" "$mac"
-            gh release upload "$RELEASE_TAG" latest.json "leaf-update-$RELEASE_TAG.zip" --clobber
-          else
-            echo '::warning::The apps were not signed for updates, so this release has no latest.json or update package.'
-          fi
-          shopt -s nullglob
-          sha256sum leaf-*.zip leaf-*.exe leaf-*.dmg leaf-*.tar.gz leaf-*.apk > SHA256SUMS
-          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
-          gh release delete-asset "$RELEASE_TAG" changes.md --yes
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Publish the GitHub Release
-        if: github.event_name != 'pull_request'
+      - name: Complete the shared update information
+        run: mkdir release && node scripts/release.mjs finish
+
+      - name: Add the checksums
         shell: bash
-        env:
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        working-directory: release
         run: |
-          latest=false
-          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]; then
-            latest=true
+          files="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          if ! grep '^leaf-' <<< "$files"; then
+            echo '::warning::Nothing was built, so there is nothing to add.'
+            exit 0
           fi
-          gh release edit "$RELEASE_TAG" --draft=false --latest="$latest"
-          printf 'Published https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          gh release download "$RELEASE_TAG" --pattern 'leaf-*'
+          sha256sum leaf-* > SHA256SUMS
+          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
 
   remove-preview:
     if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository

@@ -1,6 +1,6 @@
 //! Updates come from two places, both checked against the same signing key:
 //! the newest GitHub release online, or an update package (leaf-update-*.zip) the user picked.
-//! A package holds the release's latest.json and the signed installers it names.
+//! A package holds a latest.json and the signed installer it names.
 
 use serde::Serialize;
 use std::io::Read;
@@ -35,7 +35,7 @@ fn disabled() -> String {
 fn readable(error: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error::*;
     match error {
-        Reqwest(_) | Network(_) => "连不上 GitHub，请检查网络后再试，或用更新包升级。".into(),
+        Reqwest(_) | Network(_) | ReleaseNotFound => "连不上 GitHub，请检查网络后再试，或用更新包升级。".into(),
         Minisign(_) | SignatureUtf8(_) | MissingSignedVersion | SignedVersionMismatch { .. } => {
             "更新包的签名对不上，已停止安装。请从纸间的 GitHub Releases 重新下载。".into()
         }
