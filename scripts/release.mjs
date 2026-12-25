@@ -63,9 +63,12 @@ async function addApp() {
       writeFileSync(`release/${name}`, await zip.generateAsync({ type: 'nodebuffer' }));
       files.push(name);
     }
-    // The installer first: an app must never hear of an update that can't be downloaded yet.
-    await upload(...files);
-    await upload(manifest);
+    // The installer first: an app must never hear of an update that can't be downloaded yet. When
+    // a repeated job finds its update file in place, everything is there and must stay as signed.
+    if ((await updateFiles())[manifest]?.version !== version) {
+      await upload(...files);
+      await upload(manifest);
+    }
     await updateShared();
   } else {
     console.log('::warning::The app was not signed for updates, so it has no update information or update package.');
@@ -81,19 +84,27 @@ async function addApp() {
   console.log(`Published https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}`);
 }
 
+// The latest*.json files on the release right now, by name.
+async function updateFiles() {
+  const assets = await gh('release', 'view', tag, '--json', 'assets', '--jq', '.assets[].name');
+  const names = assets.split(/\s+/).filter((name) => /^latest.*\.json$/.test(name));
+  if (names.length) await gh('release', 'download', tag, '--dir', 'release/current', '--pattern', 'latest*.json', '--clobber');
+  // One that another platform is just replacing can be missing here; the last pass gets it.
+  const found = names.filter((name) => existsSync(`release/current/${name}`));
+  return Object.fromEntries(found.map((name) => [name, JSON.parse(readFileSync(`release/current/${name}`, 'utf8'))]));
+}
+
 // Apps up to 1.3.14 all read one latest.json, which has a single version for Windows and Mac: it
 // moves on when both have the new one. Android has its own version in there. Two platforms can get
 // here at the same time and miss each other's change; the last pass puts that right.
 async function updateShared() {
-  const assets = await gh('release', 'view', tag, '--json', 'assets', '--jq', '.assets[].name');
-  if (!/^latest/m.test(assets)) return;
-  await gh('release', 'download', tag, '--dir', 'release/shared', '--pattern', 'latest*.json', '--clobber');
-  const read = (name) => existsSync(`release/shared/${name}`) ? JSON.parse(readFileSync(`release/shared/${name}`, 'utf8')) : null;
-  const windows = read('latest-windows.json'), mac = read('latest-darwin.json'), android = read('latest-android.json'), before = read('latest.json');
+  const { 'latest-windows.json': windows, 'latest-darwin.json': mac, 'latest-android.json': android, 'latest.json': before } = await updateFiles();
   const desktop = windows && windows.version === mac?.version ? { ...windows, platforms: { ...windows.platforms, ...mac.platforms } } : before;
   if (!desktop) return;
   const shared = { ...desktop, platforms: { ...desktop.platforms, ...android && { 'android-aarch64': android.platforms['android-aarch64'] } } };
-  if (android && !desktop.notes.includes(android.notes)) shared.notes = `${android.notes}\n${desktop.notes}`;
+  // One change list for all: it needs Android's too while Android is ahead.
+  const ahead = android?.version.localeCompare(desktop.version, 'en', { numeric: true }) > 0;
+  if (ahead && !desktop.notes.includes(android.notes)) shared.notes = `${android.notes}\n${desktop.notes}`;
   if (JSON.stringify(shared) === JSON.stringify(before)) return;
   writeFileSync('release/latest.json', JSON.stringify(shared, null, 2));
   await upload('latest.json');

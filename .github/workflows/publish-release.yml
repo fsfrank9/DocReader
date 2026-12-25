@@ -116,14 +116,14 @@ jobs:
           RELEASE_TITLE: ${{ steps.info.outputs.title }}
           RELEASE_SHA: ${{ steps.info.outputs.sha }}
           LEAF_VERSION: ${{ steps.info.outputs.version }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           build=(web windows macos android)
+          assets=''
           draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [[ -n "$draft" ]]; then assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"; fi
           if [[ "$draft" == 'false' ]]; then
             # Already published: only build what it still lacks. An app is complete once its own
             # latest-*.json has this version, because that file goes up last.
-            assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
             if grep -q '^latest-' <<< "$assets"; then gh release download "$RELEASE_TAG" --dir published --pattern 'latest-*.json'; fi
             for i in "${!build[@]}"; do
               file="published/latest-${build[i]/macos/darwin}.json"
@@ -133,37 +133,51 @@ jobs:
                 unset "build[i]"
               fi
             done
-          fi
-          printf 'To build for %s: %s\n' "$RELEASE_TAG" "${build[*]:-nothing}"
-          echo "build=${build[*]}" >> "$GITHUB_OUTPUT"
-          jq -nr '"desktop=\($ARGS.positional - ["web", "android"] | tojson)"' --args "${build[@]}" >> "$GITHUB_OUTPUT"
-          if [[ "$draft" == 'false' ]]; then exit 0; fi
-          if [[ "$draft" == 'true' ]]; then
+          elif [[ "$draft" == 'true' ]]; then
             gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes-file release/notes.md --target "$RELEASE_SHA"
           else
             gh release create "$RELEASE_TAG" --draft --target "$RELEASE_SHA" \
               --title "$RELEASE_TITLE" --notes-file release/notes.md
           fi
-          if [[ -z "$PR_NUMBER" ]]; then
-            # The apps look for updates in the newest release, each in its own latest-*.json. Start
-            # with the newest earlier ones, so a platform without a new app yet finds its last one
-            # there instead of nothing.
-            mkdir previous
-            gh api "repos/$GITHUB_REPOSITORY/releases" --jq '
-              reduce (.[] | select(.draft | not) | .assets[] | select(.name | test("^latest.*json$"))) as $file
-                ({}; .[$file.name] //= $file.url)
-              | to_entries[] | "\(.key) \(.value)"' > previous/list
-            while read -r name url; do
-              gh api "$url" --header 'Accept: application/octet-stream' > "previous/$name"
-            done < previous/list
-            if [[ -f previous/latest.json ]]; then
-              # Up to 1.3.14 there was one file for all platforms, in the same format.
-              for system in windows darwin android; do
-                if [[ ! -f "previous/latest-$system.json" ]]; then cp previous/latest.json "previous/latest-$system.json"; fi
-              done
-              gh release upload "$RELEASE_TAG" previous/*.json --clobber
-            fi
+          printf 'To build for %s: %s\n' "$RELEASE_TAG" "${build[*]:-nothing}"
+          echo "build=${build[*]}" >> "$GITHUB_OUTPUT"
+          jq -nr '"desktop=\($ARGS.positional - ["web", "android"] | tojson)"' --args "${build[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Carry over the update information
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.info.outputs.tag }}
+        run: |
+          # The apps look for updates in the newest release, each in its own latest-*.json. Where
+          # this release has none yet, it gets the newest earlier one, so a platform without a new
+          # app finds its last one there instead of nothing.
+          mkdir previous
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq '
+            reduce (.[] | select(.draft | not) | .tag_name as $tag | .assets[].name
+              | select(test("^latest.*json$")) | {name: ., tag: $tag}) as $file ({}; .[$file.name] //= $file.tag)
+            | to_entries[] | "\(.key) \(.value)"' > previous/list
+          while read -r name tag; do
+            # Try again if it fails: that release may be replacing the file at this very moment.
+            for pause in 5 10 20 0; do
+              if gh release download "$tag" --dir previous --pattern "$name" --clobber < /dev/null; then break; fi
+              if (( pause == 0 )); then exit 1; fi
+              sleep "$pause"
+            done
+          done < previous/list
+          if [[ -f previous/latest.json ]]; then
+            # Up to 1.3.14 there was one file for all platforms, in the same format.
+            for system in windows darwin android; do
+              if [[ ! -f "previous/latest-$system.json" ]]; then cp previous/latest.json "previous/latest-$system.json"; fi
+            done
           fi
+          assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          missing=()
+          shopt -s nullglob
+          for file in previous/latest*.json; do
+            if ! grep -qx "${file##*/}" <<< "$assets"; then missing+=("$file"); fi
+          done
+          if (( ${#missing[@]} )); then gh release upload "$RELEASE_TAG" "${missing[@]}" --clobber; fi
 
   web:
     needs: prepare
