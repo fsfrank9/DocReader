@@ -115,15 +115,23 @@ jobs:
           RELEASE_TAG: ${{ steps.info.outputs.tag }}
           RELEASE_TITLE: ${{ steps.info.outputs.title }}
           RELEASE_SHA: ${{ steps.info.outputs.sha }}
+          LEAF_VERSION: ${{ steps.info.outputs.version }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           build=(web windows macos android)
           draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
           if [[ "$draft" == 'false' ]]; then
-            # Already published: only build what it still lacks.
+            # Already published: only build what it still lacks. An app is complete once its own
+            # latest-*.json has this version, because that file goes up last.
             assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+            if grep -q '^latest-' <<< "$assets"; then gh release download "$RELEASE_TAG" --dir published --pattern 'latest-*.json'; fi
             for i in "${!build[@]}"; do
-              if grep -q "^leaf-${build[i]}-" <<< "$assets"; then unset "build[i]"; fi
+              file="published/latest-${build[i]/macos/darwin}.json"
+              if [[ "${build[i]}" == 'web' ]]; then
+                if grep -q '^leaf-web-' <<< "$assets"; then unset "build[i]"; fi
+              elif [[ -f "$file" && "$(jq -r .version "$file")" == "$LEAF_VERSION" ]]; then
+                unset "build[i]"
+              fi
             done
           fi
           printf 'To build for %s: %s\n' "$RELEASE_TAG" "${build[*]:-nothing}"
@@ -138,13 +146,21 @@ jobs:
           fi
           if [[ -z "$PR_NUMBER" ]]; then
             # The apps look for updates in the newest release, each in its own latest-*.json. Start
-            # with those of the release before, so a platform without a new app yet finds its
-            # last one there instead of nothing.
-            previous="$(gh release list --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest).tagName')"
-            files=''
-            if [[ -n "$previous" ]]; then files="$(gh release view "$previous" --json assets --jq '.assets[].name')"; fi
-            if grep '^latest' <<< "$files"; then
-              gh release download "$previous" --dir previous --pattern 'latest*.json'
+            # with the newest earlier ones, so a platform without a new app yet finds its last one
+            # there instead of nothing.
+            mkdir previous
+            gh api "repos/$GITHUB_REPOSITORY/releases" --jq '
+              reduce (.[] | select(.draft | not) | .assets[] | select(.name | test("^latest.*json$"))) as $file
+                ({}; .[$file.name] //= $file.url)
+              | to_entries[] | "\(.key) \(.value)"' > previous/list
+            while read -r name url; do
+              gh api "$url" --header 'Accept: application/octet-stream' > "previous/$name"
+            done < previous/list
+            if [[ -f previous/latest.json ]]; then
+              # Up to 1.3.14 there was one file for all platforms, in the same format.
+              for system in windows darwin android; do
+                if [[ ! -f "previous/latest-$system.json" ]]; then cp previous/latest.json "previous/latest-$system.json"; fi
+              done
               gh release upload "$RELEASE_TAG" previous/*.json --clobber
             fi
           fi
@@ -272,7 +288,7 @@ jobs:
             done
           fi
           ls -la release
-          node scripts/publish-app.mjs "$PLATFORM"
+          node scripts/release.mjs "$PLATFORM"
 
   android:
     needs: prepare
@@ -389,42 +405,37 @@ jobs:
           fi
           unset secret TAURI_SIGNING_PRIVATE_KEY
           ls -la release
-          node scripts/publish-app.mjs android
+          node scripts/release.mjs android
 
   # Adds what covers all platforms, once every build has ended one way or the other.
   finish:
     needs: [prepare, web, desktop, android]
-    if: always() && needs.prepare.outputs.build != ''
+    if: always() && needs.prepare.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
     steps:
-      - name: Add the shared update information and the checksums
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Complete the shared update information
+        run: mkdir release && node scripts/release.mjs finish
+
+      - name: Add the checksums
         shell: bash
-        env:
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        working-directory: release
         run: |
-          mkdir release && cd release
           files="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
           if ! grep '^leaf-' <<< "$files"; then
             echo '::warning::Nothing was built, so there is nothing to add.'
             exit 0
           fi
-          gh release download "$RELEASE_TAG" --pattern 'leaf-*' --pattern 'latest*.json'
-          shopt -s nullglob
-          # Apps up to 1.3.14 all read one latest.json, which has a single version for Windows and
-          # Mac. It moves on when both have the new version; Android has its own version in there.
-          version_of() { if [[ -f "$1" ]]; then jq -r .version "$1"; fi; }
-          windows="$(version_of latest-windows.json)"
-          if [[ -n "$windows" && "$windows" == "$(version_of latest-darwin.json)" ]]; then
-            jq -s '.[0] * .[1]' latest-windows.json latest-darwin.json > latest.json
-          fi
-          if [[ -f latest.json ]]; then
-            jq -s '.[0].platforms += (.[1].platforms // {}) | .[0]' latest.json latest-android*.json > merged.json
-            mv merged.json latest.json
-            gh release upload "$RELEASE_TAG" latest.json --clobber
-          fi
-          sha256sum leaf-*.zip leaf-*.exe leaf-*.dmg leaf-*.tar.gz leaf-*.apk > SHA256SUMS
+          gh release download "$RELEASE_TAG" --pattern 'leaf-*'
+          sha256sum leaf-* > SHA256SUMS
           gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
 
   remove-preview:
