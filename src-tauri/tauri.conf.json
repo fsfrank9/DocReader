@@ -80,7 +80,7 @@
   "plugins": {
     "updater": {
       "pubkey": "",
-      "endpoints": ["https://github.com/fsfrank9/DocReader/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/fsfrank9/DocReader/releases/latest/download/latest-{{target}}.json"],
       "requireSignedVersion": true,
       "windows": { "installMode": "passive" }
     }

@@ -47,7 +47,7 @@
 - 编辑后直接保存回原文件；其他程序改了这个文件，纸间会自动重新读取。新建文档时选择保存位置。
 - 「添加文件夹…」把文件夹里的文档都放进书架，每次启动重新扫描；从书架移除不会删除文件。
 - 「新建窗口」同时看多份文档；文档里的相对链接会打开旁边的文件，网页链接用浏览器打开。
-- 「检查更新」从 GitHub 下载新版本；不方便联网时，可在 Releases 下载 `leaf-update-*.zip`，用「用更新包升级…」安装。两种方式都会先校验签名。
+- 「检查更新」从 GitHub 下载新版本；不方便联网时，可在 Releases 下载 `leaf-update-windows-*.zip` 或 `leaf-update-macos-*.zip`，用「用更新包升级…」安装。两种方式都会先校验签名。
 
 桌面版目前没有付费的代码签名：Windows 第一次打开可能提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」；Mac 可能提示无法验证开发者，到「系统设置」→「隐私与安全性」底部点「仍要打开」。去掉这些提示需要 Apple Developer 账号（每年 99 美元，用于签名和公证）和 Windows 代码签名证书。
 
@@ -118,15 +118,17 @@ React、Vite、Cloudflare Workers Static Assets、IndexedDB、Markdown-it、KaTe
 
 ## 自动发布版本
 
-每次推送到 `main`，GitHub Actions 的 **Publish release** 都会构建网页版、Windows 版、Mac 版和安卓版，全部成功后自动发布一个新的 [GitHub Release](https://github.com/fsfrank9/DocReader/releases)。Cloudflare 继续独立负责网页部署。
+每次推送到 `main`，GitHub Actions 的 **Publish release** 都会构建网页版、Windows 版、Mac 版和安卓版，并自动发布一个新的 [GitHub Release](https://github.com/fsfrank9/DocReader/releases)。Cloudflare 继续独立负责网页部署。
 
 - 版本号为 `package.json` 的前两位加 `main` 的提交数，例如 `1.3.512`，保证每个版本都比上一个新。标签就是 `v` 加版本号（例如 `v1.3.512`），固定指向本次构建的提交；安装包文件名也带着这个标签。
-- 每个版本附带 `leaf-web-*.zip`、两个桌面版安装包、安卓版 `leaf-android-arm64-*.apk`、更新包 `leaf-update-*.zip`、在线更新用的 `latest.json`、`SHA256SUMS` 和 GitHub 自动提供的源码压缩包。网页压缩包可部署到静态网站服务的根目录。
+- 各平台互不等待：第一个打好的 App 会把版本发布出去，其他平台打好一个补上一个。某个平台失败或排不到机器时，别的平台照常发布和更新；在 Actions 页面重新运行这次工作流，只会补上缺的平台。
+- App 按平台各看各的 `latest-windows.json`、`latest-darwin.json`、`latest-android.json`。新版本里还没有某个平台的安装包时，这个平台的文件仍指向它上一个能下载的版本，所以「检查更新」不会提示下载还不存在的安装包。`latest.json` 留给 1.3.14 及更早的桌面版和安卓版，其中 Windows 和 Mac 要等两边都打好才一起更新。
+- 每个版本附带 `leaf-web-*.zip`、两个桌面版安装包、安卓版 `leaf-android-arm64-*.apk`、更新包 `leaf-update-windows-*.zip` 和 `leaf-update-macos-*.zip`、上面这些在线更新用的文件、`SHA256SUMS` 和 GitHub 自动提供的源码压缩包。网页压缩包可部署到静态网站服务的根目录。
 - PR 预览包是下一个正式版的预发布版，例如 `1.3.513-pr.4.2`，所以合并后的正式版总能更新它。
 - 安卓版用同一个版本号，另有一个只增不减的内部编号（提交数乘 100 再加两位），系统靠它判断新旧。
 - 本仓库分支发起的 Pull Request 会把桌面版和安卓版放进草稿版本 `preview-pr-编号` 供试用，关闭 Pull Request 后自动删除。
 - 构建产物直接上传到 Release，不使用 Actions 构件存储；只用 Actions 缓存加快 Rust 编译。公开仓库使用 GitHub 自带的运行器不计费。
-- 同一个提交重复运行会复用已发布的版本。也可以在 Actions 页面手动运行该工作流。
+- 同一个提交重复运行会复用已发布的版本，只构建其中还缺的平台。也可以在 Actions 页面手动运行该工作流。
 - 每个版本保存应用代码与构建产物；书架文档继续保存在各设备上。
 
 ### 开启 App 更新

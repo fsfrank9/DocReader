@@ -9,8 +9,8 @@ use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, State, Wry};
 
-/// Where the apps look for the newest release; the same file the desktop apps read.
-const UPDATE_ENDPOINT: &str = "https://github.com/fsfrank9/DocReader/releases/latest/download/latest.json";
+/// Where the app looks for the newest Android release; the desktop apps each have a file of their own.
+const UPDATE_ENDPOINT: &str = "https://github.com/fsfrank9/DocReader/releases/latest/download/latest-android.json";
 
 struct Native(PluginHandle<Wry>);
 
